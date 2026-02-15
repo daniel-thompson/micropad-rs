@@ -2,14 +2,12 @@
 #![no_main]
 
 use embassy_executor::Spawner;
-use embassy_rp as hal;
-use embassy_rp::bind_interrupts;
-use embassy_rp::block::ImageDef;
-use embassy_rp::peripherals::USB;
-use embassy_rp::usb;
+use embassy_rp::{binary_info, bind_interrupts, block::ImageDef, peripherals::USB, usb};
 use embassy_time::Timer;
-use embassy_usb::UsbDevice;
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
+use embassy_usb::{
+    UsbDevice,
+    class::cdc_acm::{CdcAcmClass, State},
+};
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -18,7 +16,7 @@ mod shell;
 /// Tell the Boot ROM about our application
 #[unsafe(link_section = ".start_block")]
 #[used]
-pub static IMAGE_DEF: ImageDef = hal::block::ImageDef::secure_exe();
+pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 
 bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
@@ -31,10 +29,9 @@ async fn usb_task(mut usb: UsbDevice<'static, usb::Driver<'static, USB>>) -> ! {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let p = embassy_rp::init(Default::default());
+    let peripherals = embassy_rp::init(Default::default());
 
-    let driver = usb::Driver::new(p.USB, Irqs);
-    // Create embassy-usb Config
+    let driver = usb::Driver::new(peripherals.USB, Irqs);
 
     let usb_config = {
         let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
@@ -90,11 +87,9 @@ async fn main(spawner: Spawner) {
 
 #[unsafe(link_section = ".bi_entries")]
 #[used]
-pub static PICOTOOL_ENTRIES: [embassy_rp::binary_info::EntryAddr; 4] = [
-    embassy_rp::binary_info::rp_program_name!(c"micropad"),
-    embassy_rp::binary_info::rp_program_description!(
-        c"Tiny macropad for Waveshare RP2350-Touch-AMOLED-1.75"
-    ),
-    embassy_rp::binary_info::rp_cargo_version!(),
-    embassy_rp::binary_info::rp_program_build_attribute!(),
+pub static PICOTOOL_ENTRIES: [binary_info::EntryAddr; 4] = [
+    binary_info::rp_program_name!(c"micropad"),
+    binary_info::rp_program_description!(c"Tiny macropad for Waveshare RP2350-Touch-AMOLED-1.75"),
+    binary_info::rp_cargo_version!(),
+    binary_info::rp_program_build_attribute!(),
 ];
