@@ -11,6 +11,7 @@ use embassy_usb::{
 use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
+mod io;
 mod shell;
 
 /// Tell the Boot ROM about our application

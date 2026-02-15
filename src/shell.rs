@@ -1,4 +1,3 @@
-use core::cell::RefCell;
 use core::fmt::Write;
 use embassy_time::{Duration, Timer};
 use embassy_usb::{
@@ -7,8 +6,10 @@ use embassy_usb::{
 };
 use nut_shell::{
     AccessLevel, CliError, CommandHandler, CommandKind, CommandMeta, DefaultConfig, Directory,
-    Node, Response, Shell, io::CharIo,
+    Node, Response, Shell,
 };
+
+use crate::io::{CdcAcmClassExt, OutputBuffer};
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, AccessLevel)]
 pub enum PadAccessLevel {
@@ -19,6 +20,10 @@ pub enum PadAccessLevel {
 pub struct PadHandler {}
 
 impl PadHandler {
+    fn new() -> Self {
+        Self {}
+    }
+
     fn system_info(&self) -> Result<Response<DefaultConfig>, CliError> {
         let mut msg = heapless::String::<128>::new();
         write!(msg, "Device: Raspberry Pi Pico 2\r\n").ok();
@@ -102,86 +107,34 @@ impl CommandHandler<DefaultConfig> for PadHandler {
     }
 }
 
-struct OutputBuffer {
-    buf: RefCell<heapless::Vec<u8, 512>>,
-}
-
-impl OutputBuffer {
-    fn new() -> Self {
-        Self {
-            buf: RefCell::new(heapless::Vec::new()),
-        }
-    }
-
-    async fn flush<'c, C: Driver<'c>>(
-        &self,
-        cdcacm: &mut CdcAcmClass<'c, C>,
-    ) -> Result<(), EndpointError> {
-        let mut buf = self.buf.borrow_mut();
-        if !buf.is_empty() {
-            let mut offset = 0;
-            while offset < buf.len() {
-                let chunk_size = (buf.len() - offset).min(64);
-                let chunk = &buf[offset..offset + chunk_size];
-                cdcacm.write_packet(chunk).await?;
-                offset += chunk_size;
-            }
-            buf.clear();
-        }
-
-        Ok(())
-    }
-}
-
-impl CharIo for &OutputBuffer {
-    type Error = ();
-
-    fn get_char(&mut self) -> Result<Option<char>, Self::Error> {
-        // Should never be called for async
-        Err(())
-    }
-
-    fn put_char(&mut self, c: char) -> Result<(), Self::Error> {
-        self.buf.borrow_mut().push(c as u8).map_err(|_| ())
-    }
-
-    fn write_str(&mut self, s: &str) -> Result<(), Self::Error> {
-        let mut buf = self.buf.borrow_mut();
-        for c in s.bytes() {
-            buf.push(c).map_err(|_| ())?;
-        }
-        Ok(())
-    }
-}
-
 pub async fn handle_connection<'c, C: Driver<'c>>(
     cdcacm: &mut CdcAcmClass<'c, C>,
 ) -> Result<(), EndpointError> {
+    let mut input_buffer = [0u8; 64];
     let output_buffer = OutputBuffer::new();
 
-    let mut usb_buf = [0u8; 64];
-    let handler = PadHandler {};
+    // Wait for there to be someone ready to listen to us...
+    let mut input = cdcacm.read(&mut input_buffer).await?;
+
     let mut shell: Shell<PadAccessLevel, &OutputBuffer, PadHandler, DefaultConfig> =
-        Shell::new(&ROOT, handler, &output_buffer);
-
+        Shell::new(&ROOT, PadHandler::new(), &output_buffer);
     shell.activate().ok();
-
-    // Wait for there to be someone listening to us!
-    let mut len = cdcacm.read_packet(&mut usb_buf).await?;
-    output_buffer.flush(cdcacm).await?;
+    output_buffer
+        .flush(async |buf| cdcacm.write_all(buf).await)
+        .await?;
 
     loop {
-        let input = &usb_buf[0..len];
-
         for &c in input {
             if shell.process_char_async(c as char).await.is_err() {
                 cdcacm
                     .write_packet(b"Error whilst processing character (overflow?)\r\n")
                     .await?;
             };
-            output_buffer.flush(cdcacm).await?;
+            output_buffer
+                .flush(async |buf| cdcacm.write_all(buf).await)
+                .await?;
         }
 
-        len = cdcacm.read_packet(&mut usb_buf).await?;
+        input = cdcacm.read(&mut input_buffer).await?;
     }
 }
