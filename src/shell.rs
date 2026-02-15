@@ -102,88 +102,84 @@ impl CommandHandler<DefaultConfig> for PadHandler {
     }
 }
 
-/// Buffered I/O adapter for Embassy.
-///
-/// Implements the deferred flush pattern described in IO_DESIGN.md:
-/// - `put_char()` and `write_str()` buffer to memory only
-/// - Output is stored in an internal buffer accessed via RefCell
-/// - The main async loop reads from transport and flushes buffer to transport
-pub struct BufferedCharIo<'a> {
-    output_buffer: &'a RefCell<heapless::Vec<u8, 512>>,
+struct OutputBuffer {
+    buf: RefCell<heapless::Vec<u8, 512>>,
 }
 
-impl<'a> BufferedCharIo<'a> {
-    pub fn new(output_buffer: &'a RefCell<heapless::Vec<u8, 512>>) -> Self {
-        Self { output_buffer }
+impl OutputBuffer {
+    fn new() -> Self {
+        Self {
+            buf: RefCell::new(heapless::Vec::new()),
+        }
+    }
+
+    async fn flush<'c, C: Driver<'c>>(
+        &self,
+        cdcacm: &mut CdcAcmClass<'c, C>,
+    ) -> Result<(), EndpointError> {
+        let mut buf = self.buf.borrow_mut();
+        if !buf.is_empty() {
+            let mut offset = 0;
+            while offset < buf.len() {
+                let chunk_size = (buf.len() - offset).min(64);
+                let chunk = &buf[offset..offset + chunk_size];
+                cdcacm.write_packet(chunk).await?;
+                offset += chunk_size;
+            }
+            buf.clear();
+        }
+
+        Ok(())
     }
 }
 
-impl<'a> CharIo for BufferedCharIo<'a> {
+impl CharIo for &OutputBuffer {
     type Error = ();
 
     fn get_char(&mut self) -> Result<Option<char>, Self::Error> {
-        // Not used in async pattern - read happens externally
-        Ok(None)
+        // Should never be called for async
+        Err(())
     }
 
     fn put_char(&mut self, c: char) -> Result<(), Self::Error> {
-        self.output_buffer.borrow_mut().push(c as u8).ok();
-        Ok(())
+        self.buf.borrow_mut().push(c as u8).map_err(|_| ())
     }
 
     fn write_str(&mut self, s: &str) -> Result<(), Self::Error> {
-        let mut buf = self.output_buffer.borrow_mut();
+        let mut buf = self.buf.borrow_mut();
         for c in s.bytes() {
-            buf.push(c).ok();
+            buf.push(c).map_err(|_| ())?;
         }
         Ok(())
     }
-}
-
-async fn flush<'c, C: Driver<'c>>(
-    output_buffer: &RefCell<heapless::Vec<u8, 512>>,
-    cdcacm: &mut CdcAcmClass<'c, C>,
-) -> Result<(), EndpointError> {
-    if !output_buffer.borrow().is_empty() {
-        let mut buf = output_buffer.borrow_mut();
-
-        let mut offset = 0;
-        while offset < buf.len() {
-            let chunk_size = (buf.len() - offset).min(64);
-            let chunk = &buf[offset..offset + chunk_size];
-            cdcacm.write_packet(chunk).await?;
-            offset += chunk_size;
-        }
-
-        buf.clear();
-    }
-
-    Ok(())
 }
 
 pub async fn handle_connection<'c, C: Driver<'c>>(
     cdcacm: &mut CdcAcmClass<'c, C>,
 ) -> Result<(), EndpointError> {
-    let output_buffer = RefCell::<heapless::Vec<u8, 512>>::new(heapless::Vec::new());
-    let io = BufferedCharIo::new(&output_buffer);
+    let output_buffer = OutputBuffer::new();
 
     let mut usb_buf = [0u8; 64];
     let handler = PadHandler {};
-    let mut shell: Shell<PadAccessLevel, BufferedCharIo, PadHandler, DefaultConfig> =
-        Shell::new(&ROOT, handler, io);
+    let mut shell: Shell<PadAccessLevel, &OutputBuffer, PadHandler, DefaultConfig> =
+        Shell::new(&ROOT, handler, &output_buffer);
 
     shell.activate().ok();
 
     // Wait for there to be someone listening to us!
     let mut len = cdcacm.read_packet(&mut usb_buf).await?;
-    flush(&output_buffer, cdcacm).await?;
+    output_buffer.flush(cdcacm).await?;
 
     loop {
         let input = &usb_buf[0..len];
 
         for &c in input {
-            let _ = shell.process_char_async(c as char).await;
-            flush(&output_buffer, cdcacm).await?;
+            if shell.process_char_async(c as char).await.is_err() {
+                cdcacm
+                    .write_packet(b"Error whilst processing character (overflow?)\r\n")
+                    .await?;
+            };
+            output_buffer.flush(cdcacm).await?;
         }
 
         len = cdcacm.read_packet(&mut usb_buf).await?;
