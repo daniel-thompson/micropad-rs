@@ -3,7 +3,7 @@
 
 use core::fmt::Write;
 
-use crate::amoled::Amoled;
+use crate::{amoled::Amoled, cst9217::Cst9217};
 use defmt::unwrap;
 use embassy_executor::Spawner;
 use embassy_rp::{
@@ -11,8 +11,8 @@ use embassy_rp::{
     block::ImageDef,
     dma,
     gpio::{Level, Output},
-    otp,
-    peripherals::{DMA_CH0, DMA_CH1, PIO0, USB},
+    i2c, otp,
+    peripherals::{DMA_CH0, DMA_CH1, I2C1, PIO0, USB},
     pio,
     pio_programs::spi::Spi,
     spi::{self},
@@ -28,6 +28,7 @@ use static_cell::StaticCell;
 use {defmt_rtt as _, panic_probe as _};
 
 mod amoled;
+mod cst9217;
 mod io;
 mod logger;
 mod shell;
@@ -38,8 +39,9 @@ mod shell;
 pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 
 bind_interrupts!(struct Irqs {
-    PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>;
+    I2C1_IRQ => i2c::InterruptHandler<I2C1>;
+    PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
 });
 
@@ -54,6 +56,19 @@ async fn amoled_task(mut display: Amoled) -> ! {
         display.clear(color).await;
         Timer::after(Duration::from_secs(5)).await;
         color = (color >> 1) | ((color & 1) << 15);
+    }
+}
+
+#[embassy_executor::task]
+async fn touch_task(mut sensor: Cst9217) -> ! {
+    sensor.init().await;
+
+    loop {
+        let points = sensor.read_data().await;
+        if points.len() > 0 {
+            log::debug!("{points:?}");
+        }
+        Timer::after(Duration::from_millis(10)).await;
     }
 }
 
@@ -106,14 +121,23 @@ async fn main(spawner: Spawner) {
     };
     spawner.spawn(unwrap!(amoled_task(display)));
 
-    let _touch = {
-        let _tp_sda = peripherals.PIN_6;
-        let _tp_scl = peripherals.PIN_7;
+    let touch = {
+        let tp_sda = peripherals.PIN_6;
+        let tp_scl = peripherals.PIN_7;
         let _tp_int = peripherals.PIN_22;
-        let _tp_reset = peripherals.PIN_23;
+        let tp_reset = peripherals.PIN_23;
 
-        0
+        let i2c = i2c::I2c::new_async(
+            peripherals.I2C1,
+            tp_scl,
+            tp_sda,
+            Irqs,
+            i2c::Config::default(),
+        );
+
+        Cst9217::new(i2c, Output::new(tp_reset, Level::High))
     };
+    spawner.spawn(unwrap!(touch_task(touch)));
 
     let driver = usb::Driver::new(peripherals.USB, Irqs);
 

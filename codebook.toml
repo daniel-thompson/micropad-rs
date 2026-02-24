@@ -1,1 +1,5 @@
-words = ["amoled"]
+words = [
+    "amoled",
+    "checkcode",
+    "cst",
+]

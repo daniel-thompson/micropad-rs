@@ -1,5 +1,13 @@
 #![allow(dead_code)]
 
+use embassy_rp::{
+    gpio::Output,
+    i2c::{Async, I2c},
+    peripherals::I2C1,
+};
+use embassy_time::{Duration, Timer};
+use embedded_hal_async::i2c::I2c as _;
+
 const I2C_ADDR: u16 = 0x5a;
 const CHIP_ID: u16 = 0x9217;
 
@@ -9,147 +17,133 @@ const CMD_MODE_REG: u16 = 0xd101;
 const CHECKCODE_REG: u16 = 0xd1fc;
 const RESOLUTION_REG: u16 = 0xd1f8;
 
-const ACK_VALUE: u16 = 0xab;
-const MAX_TOUCH_POINTS: u16 = 1;
-const DATA_LENGTH: u16 = (MAX_TOUCH_POINTS * 5 + 5);
+const ACK_VALUE: u8 = 0xab;
+const MAX_TOUCH_POINTS: u8 = 2;
+const DATA_LENGTH: u16 = (MAX_TOUCH_POINTS as u16) * 5 + 5;
 
 #[derive(Clone, Debug)]
-struct Point {
-    x: u16,
-    y: u16,
-    valid: bool,
+pub struct Point {
+    pub x: u16,
+    pub y: u16,
 }
 
-type TouchData = heapless::Vec<Point, MAX_TOUCH_POINTS>;
+type TouchData = heapless::Vec<Point, { MAX_TOUCH_POINTS as usize }>;
 
-/*
-/******************************************************************************
-function :  Send one byte of data to the specified register of CST9217
-parameter:
-******************************************************************************/
-static void CST9217_I2C_Write_Byte(uint8_t reg, uint8_t value) {
-    uint8_t data[2] = {reg, value};
-    i2c_write_blocking(I2C_PORT, CST9217_I2C_ADDR, data, 2, false);
+pub struct Cst9217 {
+    i2c: I2c<'static, I2C1, Async>,
+    rst: Output<'static>,
 }
 
-/******************************************************************************
-function :  Send nbytes to the specified register of CST9217
-parameter:
-******************************************************************************/
-static void CST9217_I2C_Write_nByte(uint16_t reg, uint8_t *pData, uint32_t Len) {
-    uint8_t data[2 + Len];
-    data[0] = reg >> 8;
-    data[1] = reg & 0xFF;
-    for(uint8_t i = 0; i < Len; i++) {
-        data[2 + i] = pData[i];
-    }
-    i2c_write_blocking(I2C_PORT, CST9217_I2C_ADDR, data, Len, false);
-}
-
-
-/******************************************************************************
-function :  Read one byte of data from the specified register of CST9217
-parameter:
-******************************************************************************/
-static uint8_t CST9217_I2C_Read_Byte(uint8_t reg) {
-    uint8_t buf;
-    i2c_write_blocking(I2C_PORT, CST9217_I2C_ADDR, &reg, 1, true);
-    i2c_read_blocking(I2C_PORT, CST9217_I2C_ADDR, &buf, 1,false);
-    return buf;
-}
-
-/******************************************************************************
-function :  Read nbytes from CST9217
-parameter:
-******************************************************************************/
-static void CST9217_I2C_Read_nByte(uint16_t reg, uint8_t *pData, uint32_t Len) {
-    uint8_t data[2];
-    data[0] = reg >> 8;
-    data[1] = reg & 0xFF;
-    i2c_write_blocking(I2C_PORT, CST9217_I2C_ADDR, data, 2, true);
-    i2c_read_blocking(I2C_PORT, CST9217_I2C_ADDR, pData, Len, false);
-}
-
-/******************************************************************************
-function :  Reset the CST9217
-parameter:
-******************************************************************************/
-void CST9217_Reset(void) {
-    gpio_put(TOUCH_RST_PIN, 0);
-    sleep_ms(10);
-    gpio_put(TOUCH_RST_PIN, 1);
-    sleep_ms(50);
-}
-
-/******************************************************************************
-function :  Initialize the CST9217
-parameter:
-******************************************************************************/
-void CST9217_Init(void) {
-    // Hardware reset
-    CST9217_Reset();
-
-    sleep_ms(30);
-
-    // Read and print configuration
-    if(CST9217_Read_Config() == false) {
-        printf("Failed to read CST9217 configuration.\n");
-        return;
-    }
-    printf("CST9217 configuration read successfully.\n");
-}
-
-bool CST9217_Read_Config(void) {
-    uint8_t data[4] = {0};
-    uint8_t cmd_mode[2] = {0xD1, 0x01};
-
-    CST9217_I2C_Write_nByte(CST9217_CMD_MODE_REG, cmd_mode, sizeof(cmd_mode));
-
-    sleep_ms(10);
-
-    CST9217_I2C_Read_nByte(CST9217_CHECKCODE_REG, data, 4);
-
-    printf("Checkcode: 0x%02X%02X%02X%02X\n", data[0], data[1], data[2], data[3]);
-
-    CST9217_I2C_Read_nByte(CST9217_RESOLUTION_REG, data, 4);
-    uint16_t res_x = (data[1] << 8) | data[0];
-    uint16_t res_y = (data[3] << 8) | data[2];
-    printf("Resolution X: %d, Y: %d\n", res_x, res_y);
-
-    CST9217_I2C_Read_nByte(CST9217_PROJECT_ID_REG, data, 4);
-    uint16_t chipType = (data[3] << 8) | data[2];
-    uint32_t projectID = (data[1] << 8) | data[0];
-    printf("Chip Type: 0x%04X, ProjectID: 0x%04lX\n", chipType, projectID);
-    return (chipType == CST9217_CHIP_ID);
-}
-
-bool CST9217_Read_Data(void) {
-    uint8_t data[CST9217_DATA_LENGTH] = {0};
-
-    CST9217_I2C_Read_nByte(CST9217_DATA_REG, data, sizeof(data));
-
-    if (data[6] != CST9217_ACK_VALUE) {
-        return false;
+impl Cst9217 {
+    pub fn new(i2c: I2c<'static, I2C1, Async>, rst: Output<'static>) -> Self {
+        Self { i2c, rst }
     }
 
-    CST9217.points = data[5] & 0x7F;
-    CST9217.points = (CST9217.points > CST9217_MAX_TOUCH_POINTS) ? CST9217_MAX_TOUCH_POINTS : CST9217.points;
+    /// Reset the CST9217
+    pub async fn reset(&mut self) {
+        self.rst.set_low();
+        Timer::after(Duration::from_millis(10)).await;
+        self.rst.set_high();
+        Timer::after(Duration::from_millis(50)).await;
+    }
 
-    for (int i = 0; i < CST9217.points; i++) {
-        uint8_t *p = &data[i * 5 + (i ? 2 : 0)];
-        uint8_t status = p[0] & 0x0F;
-
-        if (status == 0x06) {
-            CST9217.data[i].x = ((p[1] << 4) | (p[3] >> 4));
-            CST9217.data[i].y = ((p[2] << 4) | (p[3] & 0x0F));
-
-            CST9217.data[i].x = 466 - CST9217.data[i].x;
-            CST9217.data[i].y = 466 - CST9217.data[i].y;
-
-            // printf("Point %d: X=%d, Y=%d\n", i, CST9217.data[i].x, CST9217.data[i].y);
+    /// Initialize the CST9217
+    pub async fn init(&mut self) {
+        self.reset().await;
+        Timer::after(Duration::from_millis(30)).await;
+        if self.read_config().await == false {
+            log::error!("Failed to read CST9217 configuration");
+        } else {
+            log::debug!("CST9217 configuration read successfully");
         }
     }
-    return true;
-}
 
-*/
+    pub async fn read_config(&mut self) -> bool {
+        let _ = self
+            .i2c
+            .write(
+                I2C_ADDR,
+                &[(CMD_MODE_REG >> 8) as u8, CMD_MODE_REG as u8, 0xd1, 0x01],
+            )
+            .await;
+
+        Timer::after(Duration::from_millis(10)).await;
+
+        let mut data = [0u8; 4];
+        let _ = self
+            .i2c
+            .write_read(
+                I2C_ADDR,
+                &[(CHECKCODE_REG >> 8) as u8, CHECKCODE_REG as u8],
+                &mut data,
+            )
+            .await;
+        log::info!(
+            "Checkcode: 0x{:02x}{:02x}{:02x}{:02x}",
+            data[0],
+            data[1],
+            data[2],
+            data[3]
+        );
+
+        let _ = self
+            .i2c
+            .write_read(
+                I2C_ADDR,
+                &[(RESOLUTION_REG >> 8) as u8, RESOLUTION_REG as u8],
+                &mut data,
+            )
+            .await;
+        let res_x = ((data[1] as u16) << 8) | data[0] as u16;
+        let res_y = ((data[3] as u16) << 8) | data[2] as u16;
+        log::info!("Resolution X: {res_x}, Y: {res_y}");
+
+        let _ = self
+            .i2c
+            .write_read(
+                I2C_ADDR,
+                &[(PROJECT_ID_REG >> 8) as u8, PROJECT_ID_REG as u8],
+                &mut data,
+            )
+            .await;
+        let chip_type = ((data[3] as u16) << 8) | data[2] as u16;
+        let project_id = ((data[1] as u16) << 8) | data[0] as u16;
+        log::info!("Chip Type: 0x{chip_type:04x}, ProjectID: 0x{project_id:04x}");
+
+        chip_type == CHIP_ID
+    }
+
+    pub async fn read_data(&mut self) -> TouchData {
+        let mut data = [0u8; DATA_LENGTH as usize];
+        let _ = self
+            .i2c
+            .write_read(
+                I2C_ADDR,
+                &[(DATA_REG >> 8) as u8, DATA_REG as u8],
+                &mut data,
+            )
+            .await;
+
+        let mut reply = heapless::Vec::new();
+
+        if data[6] == ACK_VALUE {
+            let points = (data[5] & 0x7f).min(MAX_TOUCH_POINTS) as usize;
+
+            for i in 0..points {
+                let offset = i * 5 + if i != 0 { 2 } else { 0 };
+                let p = &data[offset..];
+                let status = p[0] & 0x0f;
+
+                if status == 0x06 {
+                    let point = Point {
+                        x: 466 - (((p[1] as u16) << 4) | ((p[3] as u16) >> 4)),
+                        y: 466 - (((p[2] as u16) << 4) | ((p[3] as u16) & 0x0f)),
+                    };
+                    let _ = reply.push(point);
+                }
+            }
+        }
+
+        reply
+    }
+}

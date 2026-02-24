@@ -36,6 +36,33 @@ impl PadHandler {
         write!(msg, "ID: {:16x}\r\n", otp::get_chipid().unwrap_or(0)).ok();
         Ok(Response::success(&msg).indented())
     }
+
+    fn log_level(&self, args: &[&str]) -> Result<Response<DefaultConfig>, CliError> {
+        let level = args[0];
+        if level == "off" {
+            log::set_max_level(log::LevelFilter::Off);
+        } else if level == "error" {
+            log::set_max_level(log::LevelFilter::Error);
+        } else if level == "warn" {
+            log::set_max_level(log::LevelFilter::Warn);
+        } else if level == "info" {
+            log::set_max_level(log::LevelFilter::Info);
+        } else if level == "debug" {
+            log::set_max_level(log::LevelFilter::Debug);
+        } else if level == "trace" {
+            log::set_max_level(log::LevelFilter::Trace);
+        } else if level == "" {
+            let mut msg = heapless::String::<128>::new();
+            write!(
+                msg,
+                "Bad log level: must be off/error/warn/info/debug/trace\r\n"
+            )
+            .ok();
+            return Err(CliError::CommandFailed(msg));
+        }
+
+        Ok(Response::success(""))
+    }
 }
 
 pub const CMD_INFO: CommandMeta<PadAccessLevel> = CommandMeta {
@@ -58,6 +85,16 @@ pub const CMD_DELAY: CommandMeta<PadAccessLevel> = CommandMeta {
     max_args: 1,
 };
 
+pub const CMD_LOGLEVEL: CommandMeta<PadAccessLevel> = CommandMeta {
+    id: "system_loglevel",
+    name: "loglevel",
+    description: "Set the system-wide log level",
+    access_level: PadAccessLevel::User,
+    kind: CommandKind::Sync,
+    min_args: 1,
+    max_args: 1,
+};
+
 const SYSTEM_DIR: Directory<PadAccessLevel> = Directory {
     name: "system",
     children: &[Node::Command(&CMD_INFO)],
@@ -66,14 +103,19 @@ const SYSTEM_DIR: Directory<PadAccessLevel> = Directory {
 
 pub const ROOT: Directory<PadAccessLevel> = Directory {
     name: "/",
-    children: &[Node::Directory(&SYSTEM_DIR), Node::Command(&CMD_DELAY)],
+    children: &[
+        Node::Directory(&SYSTEM_DIR),
+        Node::Command(&CMD_DELAY),
+        Node::Command(&CMD_LOGLEVEL),
+    ],
     access_level: PadAccessLevel::User,
 };
 
 impl CommandHandler<DefaultConfig> for PadHandler {
-    fn execute_sync(&self, id: &str, _args: &[&str]) -> Result<Response<DefaultConfig>, CliError> {
+    fn execute_sync(&self, id: &str, args: &[&str]) -> Result<Response<DefaultConfig>, CliError> {
         match id {
             "system_info" => self.system_info(),
+            "system_loglevel" => self.log_level(args),
             _ => Err(CliError::CommandNotFound),
         }
     }
