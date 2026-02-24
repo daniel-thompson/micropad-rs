@@ -1,4 +1,6 @@
 use core::fmt::Write;
+use embassy_futures::select::{Either, select};
+use embassy_rp::otp;
 use embassy_time::{Duration, Timer};
 use embassy_usb::{
     class::cdc_acm::CdcAcmClass,
@@ -9,7 +11,10 @@ use nut_shell::{
     Node, Response, Shell,
 };
 
-use crate::io::{CdcAcmClassExt, OutputBuffer};
+use crate::{
+    io::{CdcAcmClassExt, OutputBuffer},
+    logger::LOG_PIPE,
+};
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, AccessLevel)]
 pub enum PadAccessLevel {
@@ -28,6 +33,7 @@ impl PadHandler {
         let mut msg = heapless::String::<128>::new();
         write!(msg, "Device: Raspberry Pi Pico 2\r\n").ok();
         write!(msg, "Chip: RP2350\r\n").ok();
+        write!(msg, "ID: {:16x}\r\n", otp::get_chipid().unwrap_or(0)).ok();
         Ok(Response::success(&msg).indented())
     }
 }
@@ -111,6 +117,7 @@ pub async fn handle_connection<'c, C: Driver<'c>>(
     cdcacm: &mut CdcAcmClass<'c, C>,
 ) -> Result<(), EndpointError> {
     let mut input_buffer = [0u8; 64];
+    let mut log_buffer = [0u8; 64];
     let output_buffer = OutputBuffer::new();
 
     // Wait for there to be someone ready to listen to us...
@@ -135,6 +142,40 @@ pub async fn handle_connection<'c, C: Driver<'c>>(
                 .await?;
         }
 
-        input = cdcacm.read(&mut input_buffer).await?;
+        input = loop {
+            match select(
+                cdcacm.read(&mut input_buffer),
+                LOG_PIPE.read(&mut log_buffer),
+            )
+            .await
+            {
+                Either::First(input) => {
+                    // receiving characters sends us around the outer loop to
+                    // handle them
+                    break input;
+                }
+                Either::Second(n) => {
+                    // characters in LOG_PIPE are handled by the inner loop
+                    let buf = &log_buffer[..n];
+                    let mut max_len = buf.len() == log_buffer.len();
+                    cdcacm.write_packet(buf).await?;
+
+                    loop {
+                        let Ok(n) = LOG_PIPE.try_read(&mut log_buffer) else {
+                            break;
+                        };
+
+                        let buf = &log_buffer[..n];
+                        cdcacm.write_packet(buf).await?;
+                        max_len = buf.len() == log_buffer.len();
+                    }
+
+                    // send an empty packet if needed
+                    if max_len {
+                        cdcacm.write_packet(&[]).await?;
+                    }
+                }
+            }
+        }?;
     }
 }

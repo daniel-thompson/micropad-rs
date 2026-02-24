@@ -1,17 +1,35 @@
 #![no_std]
 #![no_main]
 
+use core::fmt::Write;
+
+use crate::amoled::Amoled;
+use defmt::unwrap;
 use embassy_executor::Spawner;
-use embassy_rp::{binary_info, bind_interrupts, block::ImageDef, peripherals::USB, usb};
-use embassy_time::Timer;
+use embassy_rp::{
+    binary_info, bind_interrupts,
+    block::ImageDef,
+    dma,
+    gpio::{Level, Output},
+    otp,
+    peripherals::{DMA_CH0, DMA_CH1, PIO0, USB},
+    pio,
+    pio_programs::spi::Spi,
+    spi::{self},
+    usb,
+};
+use embassy_time::{Duration, Timer};
 use embassy_usb::{
     UsbDevice,
     class::cdc_acm::{CdcAcmClass, State},
 };
 use static_cell::StaticCell;
+
 use {defmt_rtt as _, panic_probe as _};
 
+mod amoled;
 mod io;
+mod logger;
 mod shell;
 
 /// Tell the Boot ROM about our application
@@ -20,8 +38,24 @@ mod shell;
 pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 
 bind_interrupts!(struct Irqs {
+    PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>;
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
 });
+
+#[embassy_executor::task]
+async fn amoled_task(mut display: Amoled) -> ! {
+    display.init().await;
+
+    let mut color = 0xe000;
+
+    loop {
+        log::debug!("color {color:04x}");
+        display.clear(color).await;
+        Timer::after(Duration::from_secs(5)).await;
+        color = (color >> 1) | ((color & 1) << 15);
+    }
+}
 
 #[embassy_executor::task]
 async fn usb_task(mut usb: UsbDevice<'static, usb::Driver<'static, USB>>) -> ! {
@@ -30,16 +64,71 @@ async fn usb_task(mut usb: UsbDevice<'static, usb::Driver<'static, USB>>) -> ! {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
+    logger::init();
+    log::info!("Started main()");
+
     let peripherals = embassy_rp::init(Default::default());
 
+    let display = {
+        let lcd_cs = peripherals.PIN_10;
+        let lcd_scl = peripherals.PIN_11;
+        let lcd_sio0 = peripherals.PIN_12;
+        let lcd_si1 = peripherals.PIN_13;
+        //let lcd_si2 = peripherals.PIN_14;
+        //let lcd_si3 = peripherals.PIN_15;
+        let lcd_reset = peripherals.PIN_16;
+        //let lcd_te = peripherals.PIN_17;
+
+        let mut config = spi::Config::default();
+        config.frequency = 33333333;
+
+        let pio::Pio {
+            mut common, sm0, ..
+        } = pio::Pio::new(peripherals.PIO0, Irqs);
+
+        let lcd_spi = Spi::new(
+            &mut common,
+            sm0,
+            lcd_scl,
+            lcd_sio0,
+            lcd_si1,
+            peripherals.DMA_CH0,
+            peripherals.DMA_CH1,
+            Irqs,
+            config,
+        );
+
+        Amoled::new(
+            lcd_spi,
+            Output::new(lcd_cs, Level::High),
+            Output::new(lcd_reset, Level::High),
+        )
+    };
+    spawner.spawn(unwrap!(amoled_task(display)));
+
+    let _touch = {
+        let _tp_sda = peripherals.PIN_6;
+        let _tp_scl = peripherals.PIN_7;
+        let _tp_int = peripherals.PIN_22;
+        let _tp_reset = peripherals.PIN_23;
+
+        0
+    };
+
     let driver = usb::Driver::new(peripherals.USB, Irqs);
+
+    let chip_id = {
+        static CHIP_ID: StaticCell<heapless::String<16>> = StaticCell::new();
+        let chip_id = CHIP_ID.init(heapless::String::new());
+        write!(chip_id, "{:016x}", otp::get_chipid().unwrap_or(0)).ok();
+        chip_id.as_str()
+    };
 
     let usb_config = {
         let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
         config.manufacturer = Some("redfelineninja.org.uk");
         config.product = Some("Micropad");
-        // TODO: get the RP2350 unique ID
-        config.serial_number = Some("12345678");
+        config.serial_number = Some(chip_id);
         config.max_power = 100;
         config.max_packet_size_0 = 64;
 
@@ -77,7 +166,7 @@ async fn main(spawner: Spawner) {
     };
 
     let usb = builder.build();
-    spawner.spawn(usb_task(usb)).unwrap();
+    spawner.spawn(unwrap!(usb_task(usb)));
 
     loop {
         cdcacm.wait_connection().await;
