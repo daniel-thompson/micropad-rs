@@ -21,13 +21,13 @@ const ACK_VALUE: u8 = 0xab;
 const MAX_TOUCH_POINTS: u8 = 2;
 const DATA_LENGTH: u16 = (MAX_TOUCH_POINTS as u16) * 5 + 5;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Point {
     pub x: u16,
     pub y: u16,
 }
 
-type TouchData = heapless::Vec<Point, { MAX_TOUCH_POINTS as usize }>;
+pub type TouchData = heapless::Vec<Point, { MAX_TOUCH_POINTS as usize }>;
 
 pub struct Cst9217 {
     i2c: I2c<'static, I2C1, Async>,
