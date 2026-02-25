@@ -1,6 +1,6 @@
 use core::fmt::Write;
 use embassy_futures::select::{Either, select};
-use embassy_rp::otp;
+use embassy_rp::{otp, rom_data::reset_to_usb_boot};
 use embassy_time::{Duration, Timer};
 use embassy_usb::{
     class::cdc_acm::CdcAcmClass,
@@ -35,6 +35,11 @@ impl PadHandler {
         write!(msg, "Chip: RP2350\r\n").ok();
         write!(msg, "ID: {:16x}\r\n", otp::get_chipid().unwrap_or(0)).ok();
         Ok(Response::success(&msg).indented())
+    }
+
+    fn system_bootloader(&self) -> Result<Response<DefaultConfig>, CliError> {
+        reset_to_usb_boot(0, 0);
+        Err(CliError::IoError)
     }
 
     fn log_level(&self, args: &[&str]) -> Result<Response<DefaultConfig>, CliError> {
@@ -75,6 +80,16 @@ pub const CMD_INFO: CommandMeta<PadAccessLevel> = CommandMeta {
     max_args: 0,
 };
 
+pub const CMD_BOOTLOADER: CommandMeta<PadAccessLevel> = CommandMeta {
+    id: "system_bootloader",
+    name: "bootloader",
+    description: "Reboot into the USB bootloader",
+    access_level: PadAccessLevel::User,
+    kind: CommandKind::Sync,
+    min_args: 0,
+    max_args: 0,
+};
+
 pub const CMD_DELAY: CommandMeta<PadAccessLevel> = CommandMeta {
     id: "system_delay",
     name: "delay",
@@ -97,7 +112,7 @@ pub const CMD_LOGLEVEL: CommandMeta<PadAccessLevel> = CommandMeta {
 
 const SYSTEM_DIR: Directory<PadAccessLevel> = Directory {
     name: "system",
-    children: &[Node::Command(&CMD_INFO)],
+    children: &[Node::Command(&CMD_INFO), Node::Command(&CMD_BOOTLOADER)],
     access_level: PadAccessLevel::User,
 };
 
@@ -115,6 +130,7 @@ impl CommandHandler<DefaultConfig> for PadHandler {
     fn execute_sync(&self, id: &str, args: &[&str]) -> Result<Response<DefaultConfig>, CliError> {
         match id {
             "system_info" => self.system_info(),
+            "system_bootloader" => self.system_bootloader(),
             "system_loglevel" => self.log_level(args),
             _ => Err(CliError::CommandNotFound),
         }
