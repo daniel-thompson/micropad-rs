@@ -124,7 +124,7 @@ async fn main(spawner: Spawner) {
     let touch = {
         let tp_sda = peripherals.PIN_6;
         let tp_scl = peripherals.PIN_7;
-        let _tp_int = peripherals.PIN_22;
+        let tp_int = peripherals.PIN_22;
         let tp_reset = peripherals.PIN_23;
 
         let i2c = i2c::I2c::new_async(
@@ -135,7 +135,11 @@ async fn main(spawner: Spawner) {
             i2c::Config::default(),
         );
 
-        Cst9217::new(i2c, Output::new(tp_reset, Level::High))
+        Cst9217::new(
+            i2c,
+            Output::new(tp_reset, Level::High),
+            Input::new(tp_int, Pull::None),
+        )
     };
     spawner.spawn(unwrap!(touch_task(touch)));
 
