@@ -3,14 +3,17 @@
 
 use core::fmt::Write;
 
-use crate::{amoled::Amoled, cst9217::Cst9217};
+use crate::{
+    amoled::Amoled,
+    cst9217::{Cst9217, TouchData},
+};
 use defmt::unwrap;
 use embassy_executor::Spawner;
 use embassy_rp::{
     binary_info, bind_interrupts,
     block::ImageDef,
     dma,
-    gpio::{Level, Output},
+    gpio::{Input, Level, Output, Pull},
     i2c, otp,
     peripherals::{DMA_CH0, DMA_CH1, I2C1, PIO0, USB},
     pio,
@@ -18,6 +21,7 @@ use embassy_rp::{
     spi::{self},
     usb,
 };
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Timer};
 use embassy_usb::{
     UsbDevice,
@@ -45,16 +49,33 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
 });
 
+enum Event {
+    Touch(TouchData),
+    _Nop,
+}
+
+static EVENT_QUEUE: Channel<CriticalSectionRawMutex, Event, 4> = Channel::new();
+
 #[embassy_executor::task]
 async fn amoled_task(mut display: Amoled) -> ! {
     display.init().await;
 
     let mut color = 0xe000;
+    let mut prev_pressed = false;
 
     loop {
-        log::debug!("color {color:04x}");
         display.clear(color).await;
-        Timer::after(Duration::from_secs(5)).await;
+        loop {
+            let Event::Touch(points) = EVENT_QUEUE.receive().await else {
+                continue;
+            };
+            let pressed = points.len() > 0;
+            if pressed && !prev_pressed {
+                prev_pressed = pressed;
+                break;
+            }
+            prev_pressed = pressed;
+        }
         color = (color >> 1) | ((color & 1) << 15);
     }
 }
@@ -62,13 +83,16 @@ async fn amoled_task(mut display: Amoled) -> ! {
 #[embassy_executor::task]
 async fn touch_task(mut sensor: Cst9217) -> ! {
     sensor.init().await;
+    let mut prev_points = sensor.read_data().await;
 
     loop {
         let points = sensor.read_data().await;
-        if points.len() > 0 {
-            log::debug!("{points:?}");
+        if prev_points != points {
+            EVENT_QUEUE.send(Event::Touch(points.clone())).await;
+
+            log::debug!("{:?}", &points);
+            prev_points = points;
         }
-        Timer::after(Duration::from_millis(10)).await;
     }
 }
 
