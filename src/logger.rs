@@ -1,6 +1,7 @@
 use core::fmt::Write;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::pipe::Pipe;
+use embassy_time::Instant;
 use log::{LevelFilter, Metadata, Record};
 
 // Define the pipe capacity. Adjust this based on your RAM and log volume.
@@ -23,7 +24,17 @@ impl log::Log for PipeLogger {
 
             // Format the log: [LEVEL] message
             // Ignore formatting errors if the string exceeds the buffer size
-            let _ = core::write!(&mut buf, "[{}] {}\r\n", record.level(), record.args());
+            let now = Instant::now();
+            let secs = now.as_secs();
+            let micros = now.as_micros() % 1000000;
+            let _ = core::write!(
+                &mut buf,
+                "[{:5}.{:06}] {} {}\r\n",
+                secs,
+                micros,
+                record.level(),
+                record.args()
+            );
 
             let bytes = buf.as_bytes();
             let mut written = 0;
