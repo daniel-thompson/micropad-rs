@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
 use embassy_rp::{
-    gpio::{Input, Output},
+    gpio::Output,
     i2c::{Async, I2c},
     peripherals::I2C1,
 };
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Timer};
 use embedded_hal_async::i2c::I2c as _;
 
 const I2C_ADDR: u16 = 0x5a;
@@ -21,33 +21,22 @@ const ACK_VALUE: u8 = 0xab;
 const MAX_TOUCH_POINTS: u8 = 2;
 const DATA_LENGTH: u16 = (MAX_TOUCH_POINTS as u16) * 5 + 5;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Point {
     pub x: u16,
     pub y: u16,
 }
 
-pub type TouchData = heapless::Vec<Point, { MAX_TOUCH_POINTS as usize }>;
+type TouchData = heapless::Vec<Point, { MAX_TOUCH_POINTS as usize }>;
 
 pub struct Cst9217 {
     i2c: I2c<'static, I2C1, Async>,
     rst: Output<'static>,
-    interrupt: Input<'static>,
-    cleared_at: Instant,
 }
 
 impl Cst9217 {
-    pub fn new(
-        i2c: I2c<'static, I2C1, Async>,
-        rst: Output<'static>,
-        interrupt: Input<'static>,
-    ) -> Self {
-        Self {
-            i2c,
-            rst,
-            interrupt,
-            cleared_at: Instant::now() - Duration::from_millis(2),
-        }
+    pub fn new(i2c: I2c<'static, I2C1, Async>, rst: Output<'static>) -> Self {
+        Self { i2c, rst }
     }
 
     /// Reset the CST9217
@@ -125,17 +114,6 @@ impl Cst9217 {
     }
 
     pub async fn read_data(&mut self) -> TouchData {
-        // The lock_out_period prevents delays in clearing the interrupt from
-        // provoking phantom interrupts
-        let lock_out_period = Duration::from_millis(1);
-        let now = Instant::now();
-        if now - self.cleared_at < lock_out_period {
-            Timer::after(lock_out_period).await;
-        }
-
-        // Wait for the interrupt to be triggered
-        self.interrupt.wait_for_low().await;
-
         let mut data = [0u8; DATA_LENGTH as usize];
         let _ = self
             .i2c
@@ -165,9 +143,6 @@ impl Cst9217 {
                 }
             }
         }
-
-        // Prime the lock out period
-        self.cleared_at = Instant::now();
 
         reply
     }
