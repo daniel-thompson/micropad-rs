@@ -2,4 +2,8 @@ words = [
     "amoled",
     "checkcode",
     "cst",
+    "msos",
+    "scl",
+    "sda",
+    "sio",
 ]

@@ -1,7 +1,10 @@
 #![no_std]
 #![no_main]
 
-use core::fmt::Write;
+use core::{
+    fmt::Write,
+    sync::atomic::{AtomicU8, Ordering},
+};
 
 use crate::{
     amoled::Amoled,
@@ -9,25 +12,34 @@ use crate::{
 };
 use defmt::unwrap;
 use embassy_executor::Spawner;
+use embassy_futures::join::join;
 use embassy_rp::{
     binary_info, bind_interrupts,
     block::ImageDef,
     dma,
-    gpio::{Input, Level, Output, Pull},
+    gpio::{Level, Output},
     i2c, otp,
     peripherals::{DMA_CH0, DMA_CH1, I2C1, PIO0, USB},
     pio,
     pio_programs::spi::Spi,
     spi::{self},
-    usb,
+    usb::{self, Driver},
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
-use embassy_time::{Duration, Timer};
+use embassy_time::Timer;
 use embassy_usb::{
     UsbDevice,
-    class::cdc_acm::{CdcAcmClass, State},
+    class::{
+        cdc_acm::{CdcAcmClass, State},
+        hid::{
+            HidBootProtocol, HidProtocolMode, HidReaderWriter, HidSubclass, ReportId,
+            RequestHandler, State as HidState,
+        },
+    },
+    control::OutResponse,
 };
 use static_cell::StaticCell;
+use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
 
 use {defmt_rtt as _, panic_probe as _};
 
@@ -61,21 +73,23 @@ async fn amoled_task(mut display: Amoled) -> ! {
     display.init().await;
 
     let mut color = 0xe000;
-    let mut prev_pressed = false;
+    //let mut prev_pressed = false;
 
     loop {
         display.clear(color).await;
-        loop {
+        /*loop {
             let Event::Touch(points) = EVENT_QUEUE.receive().await else {
                 continue;
             };
+
             let pressed = points.len() > 0;
             if pressed && !prev_pressed {
                 prev_pressed = pressed;
                 break;
             }
             prev_pressed = pressed;
-        }
+        }*/
+        Timer::after_secs(2).await;
         color = (color >> 1) | ((color & 1) << 15);
     }
 }
@@ -95,6 +109,121 @@ async fn touch_task(mut sensor: Cst9217) -> ! {
         }
     }
 }
+
+struct MyRequestHandler {}
+
+impl RequestHandler for MyRequestHandler {
+    fn get_report(&mut self, id: ReportId, _buf: &mut [u8]) -> Option<usize> {
+        log::info!("Get report for {:?}", id);
+        None
+    }
+
+    fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
+        log::info!("Set report for {:?}: {:?}", id, data);
+        OutResponse::Accepted
+    }
+
+    fn get_protocol(&self) -> HidProtocolMode {
+        let protocol = HidProtocolMode::from(HID_PROTOCOL_MODE.load(Ordering::Relaxed));
+        log::info!("The current HID protocol mode is: {:?}", protocol);
+        protocol
+    }
+
+    fn set_protocol(&mut self, protocol: HidProtocolMode) -> OutResponse {
+        log::info!("Switching to HID protocol mode: {:?}", protocol);
+        HID_PROTOCOL_MODE.store(protocol as u8, Ordering::Relaxed);
+        OutResponse::Accepted
+    }
+
+    fn set_idle_ms(&mut self, id: Option<ReportId>, dur: u32) {
+        log::info!("Set idle rate for {:?} to {:?}", id, dur);
+    }
+
+    fn get_idle_ms(&mut self, id: Option<ReportId>) -> Option<u32> {
+        log::info!("Get idle rate for {:?}", id);
+        None
+    }
+}
+
+#[embassy_executor::task]
+async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 1, 8>) -> ! {
+    let mut request_handler = MyRequestHandler {};
+    let (reader, mut writer) = hid.split();
+    let mut prev_pressed = false;
+
+    // Do stuff with the class!
+    let in_fut = async {
+        loop {
+            loop {
+                let Event::Touch(points) = EVENT_QUEUE.receive().await else {
+                    continue;
+                };
+
+                let pressed = points.len() > 0;
+                if pressed && !prev_pressed {
+                    prev_pressed = pressed;
+                    break;
+                }
+                prev_pressed = pressed;
+            }
+
+            if HID_PROTOCOL_MODE.load(Ordering::Relaxed) == HidProtocolMode::Boot as u8 {
+                match writer.write(&[0, 0, 4, 0, 0, 0, 0, 0]).await {
+                    Ok(()) => {}
+                    Err(e) => log::warn!("Failed to send boot report: {:?}", e),
+                };
+            } else {
+                // Create a report with the A key pressed. (no shift modifier)
+                let report = KeyboardReport {
+                    keycodes: [4, 0, 0, 0, 0, 0],
+                    leds: 0,
+                    modifier: 0,
+                    reserved: 0,
+                };
+                // Send the report.
+                match writer.write_serialize(&report).await {
+                    Ok(()) => {}
+                    Err(e) => log::warn!("Failed to send report: {:?}", e),
+                };
+            }
+
+            // wait for key up
+
+            if HID_PROTOCOL_MODE.load(Ordering::Relaxed) == HidProtocolMode::Boot as u8 {
+                match writer.write(&[0, 0, 0, 0, 0, 0, 0, 0]).await {
+                    Ok(()) => {}
+                    Err(e) => log::warn!("Failed to send boot report: {:?}", e),
+                };
+            } else {
+                let report = KeyboardReport {
+                    keycodes: [0, 0, 0, 0, 0, 0],
+                    leds: 0,
+                    modifier: 0,
+                    reserved: 0,
+                };
+                match writer.write_serialize(&report).await {
+                    Ok(()) => {}
+                    Err(e) => log::warn!("Failed to send report: {:?}", e),
+                };
+            }
+        }
+    };
+
+    let out_fut = async {
+        reader.run(false, &mut request_handler).await;
+    };
+
+    // Run everything concurrently.
+    // If we had made everything `'static` above instead, we could do this using separate tasks instead.
+    join(in_fut, out_fut).await;
+
+    log::info!("hid_task is dead");
+    loop {
+        Timer::after_secs(1).await;
+    }
+}
+
+static HID_PROTOCOL_MODE: AtomicU8 = AtomicU8::new(HidProtocolMode::Boot as u8);
 
 #[embassy_executor::task]
 async fn usb_task(mut usb: UsbDevice<'static, usb::Driver<'static, USB>>) -> ! {
@@ -213,8 +342,22 @@ async fn main(spawner: Spawner) {
         CdcAcmClass::new(&mut builder, state, 64)
     };
 
+    static HID_STATE: StaticCell<HidState> = StaticCell::new();
+    let hid_state = HID_STATE.init(HidState::new());
+    // Create classes on the builder.
+    let hid_config = embassy_usb::class::hid::Config {
+        report_descriptor: KeyboardReport::desc(),
+        request_handler: None,
+        poll_ms: 60,
+        max_packet_size: 64,
+        hid_subclass: HidSubclass::Boot,
+        hid_boot_protocol: HidBootProtocol::Keyboard,
+    };
+    let hid = HidReaderWriter::<_, 1, 8>::new(&mut builder, hid_state, hid_config);
+
     let usb = builder.build();
     spawner.spawn(unwrap!(usb_task(usb)));
+    spawner.spawn(unwrap!(hid_task(hid)));
 
     loop {
         cdcacm.wait_connection().await;

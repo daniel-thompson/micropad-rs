@@ -898,6 +898,7 @@ dependencies = [
  "nut-shell",
  "panic-probe",
  "static_cell",
+ "usbd-hid",
 ]
 
 [[package]]
