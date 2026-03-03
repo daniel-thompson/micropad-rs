@@ -1,10 +1,7 @@
 #![no_std]
 #![no_main]
 
-use core::{
-    fmt::Write,
-    sync::atomic::{AtomicU8, Ordering},
-};
+use core::fmt::Write;
 
 use crate::{
     amoled::Amoled,
@@ -39,7 +36,7 @@ use embassy_usb::{
     control::OutResponse,
 };
 use static_cell::StaticCell;
-use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
+use usbd_hid::descriptor::{AsInputReport, SerializedDescriptor, generator_prelude::*};
 
 use {defmt_rtt as _, panic_probe as _};
 
@@ -68,29 +65,27 @@ enum Event {
 
 static EVENT_QUEUE: Channel<CriticalSectionRawMutex, Event, 4> = Channel::new();
 
+#[derive(Debug)]
+enum DisplayAction {
+    Solid(u16),
+    Pulse(u16),
+    Off,
+}
+
+static DISPLAY_QUEUE: Channel<CriticalSectionRawMutex, DisplayAction, 4> = Channel::new();
+
 #[embassy_executor::task]
 async fn amoled_task(mut display: Amoled) -> ! {
     display.init().await;
 
-    let mut color = 0xe000;
-    //let mut prev_pressed = false;
-
     loop {
-        display.clear(color).await;
-        /*loop {
-            let Event::Touch(points) = EVENT_QUEUE.receive().await else {
-                continue;
-            };
-
-            let pressed = points.len() > 0;
-            if pressed && !prev_pressed {
-                prev_pressed = pressed;
-                break;
-            }
-            prev_pressed = pressed;
-        }*/
-        Timer::after_secs(2).await;
-        color = (color >> 1) | ((color & 1) << 15);
+        let action = DISPLAY_QUEUE.receive().await;
+        log::info!("action is {action:?}");
+        match action {
+            DisplayAction::Solid(color) => display.clear(color).await,
+            DisplayAction::Pulse(color) => display.clear(color).await,
+            DisplayAction::Off => display.clear(0).await,
+        }
     }
 }
 
@@ -110,6 +105,33 @@ async fn touch_task(mut sensor: Cst9217) -> ! {
     }
 }
 
+#[gen_hid_descriptor(
+    (collection = APPLICATION, usage_page = BUTTON, usage = KEYBOARD) = {
+        input_buffer=input;
+        output_buffer=output;
+    }
+)]
+pub struct MuteMagicReport {
+    pub input_buffer: [u8; 8],
+    pub output_buffer: [u8; 3],
+}
+
+impl MuteMagicReport {
+    pub fn press() -> Self {
+        Self {
+            input_buffer: [0, 0, 0, 4, 0, 0, 0, 0],
+            output_buffer: [0; 3],
+        }
+    }
+
+    pub fn release() -> Self {
+        Self {
+            input_buffer: [0; 8],
+            output_buffer: [0; 3],
+        }
+    }
+}
+
 struct MyRequestHandler {}
 
 impl RequestHandler for MyRequestHandler {
@@ -119,19 +141,23 @@ impl RequestHandler for MyRequestHandler {
     }
 
     fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
-        log::info!("Set report for {:?}: {:?}", id, data);
+        let result = DISPLAY_QUEUE.try_send(match data[0] {
+            20 => DisplayAction::Solid(0x000f),
+            18 => DisplayAction::Solid(0x03e0),
+            49 => DisplayAction::Solid(0x7800),
+            _ => DisplayAction::Off,
+        });
+        log::info!("Got report for {:?}: {:?} and sent {:?}", id, data, result);
+
         OutResponse::Accepted
     }
 
     fn get_protocol(&self) -> HidProtocolMode {
-        let protocol = HidProtocolMode::from(HID_PROTOCOL_MODE.load(Ordering::Relaxed));
-        log::info!("The current HID protocol mode is: {:?}", protocol);
-        protocol
+        HidProtocolMode::Report
     }
 
     fn set_protocol(&mut self, protocol: HidProtocolMode) -> OutResponse {
         log::info!("Switching to HID protocol mode: {:?}", protocol);
-        HID_PROTOCOL_MODE.store(protocol as u8, Ordering::Relaxed);
         OutResponse::Accepted
     }
 
@@ -145,67 +171,56 @@ impl RequestHandler for MyRequestHandler {
     }
 }
 
+/// Handle HID events
+///
+/// The maximum length of the input and output messages are 3 and 8
+/// respectively.
 #[embassy_executor::task]
-async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 1, 8>) -> ! {
+async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 3, 8>) -> ! {
     let mut request_handler = MyRequestHandler {};
     let (reader, mut writer) = hid.split();
-    let mut prev_pressed = false;
 
     // Do stuff with the class!
     let in_fut = async {
         loop {
+            log::info!("Waiting");
             loop {
                 let Event::Touch(points) = EVENT_QUEUE.receive().await else {
                     continue;
                 };
 
-                let pressed = points.len() > 0;
-                if pressed && !prev_pressed {
-                    prev_pressed = pressed;
+                if points.len() > 0 {
                     break;
                 }
-                prev_pressed = pressed;
             }
 
-            if HID_PROTOCOL_MODE.load(Ordering::Relaxed) == HidProtocolMode::Boot as u8 {
-                match writer.write(&[0, 0, 4, 0, 0, 0, 0, 0]).await {
-                    Ok(()) => {}
-                    Err(e) => log::warn!("Failed to send boot report: {:?}", e),
-                };
-            } else {
-                // Create a report with the A key pressed. (no shift modifier)
-                let report = KeyboardReport {
-                    keycodes: [4, 0, 0, 0, 0, 0],
-                    leds: 0,
-                    modifier: 0,
-                    reserved: 0,
-                };
-                // Send the report.
-                match writer.write_serialize(&report).await {
-                    Ok(()) => {}
-                    Err(e) => log::warn!("Failed to send report: {:?}", e),
-                };
-            }
+            // Create a report with the A key pressed. (no shift modifier)
+            log::info!("Pressed");
+            let report = MuteMagicReport::press();
+
+            // Send the report.
+            match writer.write_serialize(&report).await {
+                Ok(()) => {}
+                Err(e) => log::warn!("Failed to send report: {:?}", e),
+            };
 
             // wait for key up
+            loop {
+                let Event::Touch(points) = EVENT_QUEUE.receive().await else {
+                    continue;
+                };
 
-            if HID_PROTOCOL_MODE.load(Ordering::Relaxed) == HidProtocolMode::Boot as u8 {
-                match writer.write(&[0, 0, 0, 0, 0, 0, 0, 0]).await {
-                    Ok(()) => {}
-                    Err(e) => log::warn!("Failed to send boot report: {:?}", e),
-                };
-            } else {
-                let report = KeyboardReport {
-                    keycodes: [0, 0, 0, 0, 0, 0],
-                    leds: 0,
-                    modifier: 0,
-                    reserved: 0,
-                };
-                match writer.write_serialize(&report).await {
-                    Ok(()) => {}
-                    Err(e) => log::warn!("Failed to send report: {:?}", e),
-                };
+                if points.len() == 0 {
+                    break;
+                }
             }
+
+            log::info!("Released");
+            let report = MuteMagicReport::release();
+            match writer.write_serialize(&report).await {
+                Ok(()) => {}
+                Err(e) => log::warn!("Failed to send report: {:?}", e),
+            };
         }
     };
 
@@ -222,8 +237,6 @@ async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 1, 8>) -> 
         Timer::after_secs(1).await;
     }
 }
-
-static HID_PROTOCOL_MODE: AtomicU8 = AtomicU8::new(HidProtocolMode::Boot as u8);
 
 #[embassy_executor::task]
 async fn usb_task(mut usb: UsbDevice<'static, usb::Driver<'static, USB>>) -> ! {
@@ -302,7 +315,7 @@ async fn main(spawner: Spawner) {
     };
 
     let usb_config = {
-        let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
+        let mut config = embassy_usb::Config::new(0x1209, 0x5639);
         config.manufacturer = Some("redfelineninja.org.uk");
         config.product = Some("Micropad");
         config.serial_number = Some(chip_id);
@@ -346,14 +359,14 @@ async fn main(spawner: Spawner) {
     let hid_state = HID_STATE.init(HidState::new());
     // Create classes on the builder.
     let hid_config = embassy_usb::class::hid::Config {
-        report_descriptor: KeyboardReport::desc(),
+        report_descriptor: MuteMagicReport::desc(),
         request_handler: None,
         poll_ms: 60,
         max_packet_size: 64,
-        hid_subclass: HidSubclass::Boot,
-        hid_boot_protocol: HidBootProtocol::Keyboard,
+        hid_subclass: HidSubclass::No,
+        hid_boot_protocol: HidBootProtocol::None,
     };
-    let hid = HidReaderWriter::<_, 1, 8>::new(&mut builder, hid_state, hid_config);
+    let hid = HidReaderWriter::<_, 3, 8>::new(&mut builder, hid_state, hid_config);
 
     let usb = builder.build();
     spawner.spawn(unwrap!(usb_task(usb)));
