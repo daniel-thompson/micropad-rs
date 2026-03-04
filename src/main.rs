@@ -142,11 +142,25 @@ impl RequestHandler for MyRequestHandler {
     }
 
     fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
-        let result = DISPLAY_QUEUE.try_send(match data[0] {
-            20 => DisplayAction::Solid(0x000f),
-            18 => DisplayAction::Solid(0x03e0),
-            49 => DisplayAction::Solid(0x7800),
-            _ => DisplayAction::Off,
+        let red = data[0] & 0x01 != 0;
+        let green = data[0] & 0x02 != 0;
+        let blue = data[0] & 0x04 != 0;
+        let dim = data[0] & 0x10 != 0;
+        let pulse = data[0] & 0x30 <= 0x20;
+
+        let mut color = if red { 0xf800 } else { 0 }
+            | if green { 0x07e0 } else { 0 }
+            | if blue { 0x001f } else { 0 };
+        if dim {
+            color = (color & 0xe79c) >> 2;
+        }
+
+        let result = DISPLAY_QUEUE.try_send(if !red && !green && !blue {
+            DisplayAction::Off
+        } else if pulse {
+            DisplayAction::Pulse(color)
+        } else {
+            DisplayAction::Solid(color)
         });
         log::debug!("Got report for {:?}: {:?} and sent {:?}", id, data, result);
 
