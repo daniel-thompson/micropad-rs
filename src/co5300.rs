@@ -48,13 +48,13 @@ const CMD_WRCTRLD: u8 = 0x53;
 /// Set SPI mode
 const CMD_SET_SPI_MODE: u8 = 0xc4;
 
-pub struct Amoled {
+pub struct Co5300 {
     spi: Spi<'static, PIO0, 0, Async>,
     cs: Output<'static>,
     reset: Output<'static>,
 }
 
-impl Amoled {
+impl Co5300 {
     pub fn new(
         spi: Spi<'static, PIO0, 0, Async>,
         cs: Output<'static>,

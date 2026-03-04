@@ -4,7 +4,7 @@
 use core::fmt::Write;
 
 use crate::{
-    amoled::Amoled,
+    co5300::Co5300,
     cst9217::{Cst9217, TouchData},
 };
 use defmt::unwrap;
@@ -40,7 +40,7 @@ use usbd_hid::descriptor::{AsInputReport, SerializedDescriptor, generator_prelud
 
 use {defmt_rtt as _, panic_probe as _};
 
-mod amoled;
+mod co5300;
 mod cst9217;
 mod io;
 mod logger;
@@ -75,7 +75,7 @@ enum DisplayAction {
 static DISPLAY_QUEUE: Channel<CriticalSectionRawMutex, DisplayAction, 4> = Channel::new();
 
 #[embassy_executor::task]
-async fn amoled_task(mut display: Amoled) -> ! {
+async fn amoled_task(mut display: Co5300) -> ! {
     display.init().await;
 
     loop {
@@ -279,7 +279,7 @@ async fn main(spawner: Spawner) {
             config,
         );
 
-        Amoled::new(
+        Co5300::new(
             lcd_spi,
             Output::new(lcd_cs, Level::High),
             Output::new(lcd_reset, Level::High),
