@@ -65,6 +65,6 @@ static LOGGER: PipeLogger = PipeLogger;
 /// Call this once at the start of your main() function
 pub fn init() {
     log::set_logger(&LOGGER)
-        .map(|()| log::set_max_level(LevelFilter::Debug))
+        .map(|()| log::set_max_level(LevelFilter::Info))
         .unwrap();
 }
