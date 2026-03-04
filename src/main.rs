@@ -80,7 +80,6 @@ async fn amoled_task(mut display: Co5300) -> ! {
 
     loop {
         let action = DISPLAY_QUEUE.receive().await;
-        log::info!("action is {action:?}");
         match action {
             DisplayAction::Solid(color) => display.clear(color).await,
             DisplayAction::Pulse(color) => display.clear(color).await,
@@ -136,7 +135,7 @@ struct MyRequestHandler {}
 
 impl RequestHandler for MyRequestHandler {
     fn get_report(&mut self, id: ReportId, _buf: &mut [u8]) -> Option<usize> {
-        log::info!("Get report for {:?}", id);
+        log::debug!("Get report for {:?}", id);
         None
     }
 
@@ -147,7 +146,7 @@ impl RequestHandler for MyRequestHandler {
             49 => DisplayAction::Solid(0x7800),
             _ => DisplayAction::Off,
         });
-        log::info!("Got report for {:?}: {:?} and sent {:?}", id, data, result);
+        log::debug!("Got report for {:?}: {:?} and sent {:?}", id, data, result);
 
         OutResponse::Accepted
     }
@@ -157,16 +156,16 @@ impl RequestHandler for MyRequestHandler {
     }
 
     fn set_protocol(&mut self, protocol: HidProtocolMode) -> OutResponse {
-        log::info!("Switching to HID protocol mode: {:?}", protocol);
+        log::debug!("Switching to HID protocol mode: {:?}", protocol);
         OutResponse::Accepted
     }
 
     fn set_idle_ms(&mut self, id: Option<ReportId>, dur: u32) {
-        log::info!("Set idle rate for {:?} to {:?}", id, dur);
+        log::debug!("Set idle rate for {:?} to {:?}", id, dur);
     }
 
     fn get_idle_ms(&mut self, id: Option<ReportId>) -> Option<u32> {
-        log::info!("Get idle rate for {:?}", id);
+        log::debug!("Get idle rate for {:?}", id);
         None
     }
 }
@@ -183,7 +182,6 @@ async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 3, 8>) -> 
     // Do stuff with the class!
     let in_fut = async {
         loop {
-            log::info!("Waiting");
             loop {
                 let Event::Touch(points) = EVENT_QUEUE.receive().await else {
                     continue;
@@ -195,7 +193,7 @@ async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 3, 8>) -> 
             }
 
             // Create a report with the A key pressed. (no shift modifier)
-            log::info!("Pressed");
+            log::debug!("Pressed");
             let report = MuteMagicReport::press();
 
             // Send the report.
@@ -215,7 +213,7 @@ async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 3, 8>) -> 
                 }
             }
 
-            log::info!("Released");
+            log::debug!("Released");
             let report = MuteMagicReport::release();
             match writer.write_serialize(&report).await {
                 Ok(()) => {}
@@ -232,7 +230,7 @@ async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 3, 8>) -> 
     // If we had made everything `'static` above instead, we could do this using separate tasks instead.
     join(in_fut, out_fut).await;
 
-    log::info!("hid_task is dead");
+    log::error!("hid_task is dead");
     loop {
         Timer::after_secs(1).await;
     }
@@ -246,7 +244,6 @@ async fn usb_task(mut usb: UsbDevice<'static, usb::Driver<'static, USB>>) -> ! {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     logger::init();
-    log::info!("Started main()");
 
     let peripherals = embassy_rp::init(Default::default());
 
