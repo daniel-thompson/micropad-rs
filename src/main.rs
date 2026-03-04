@@ -86,7 +86,7 @@ async fn amoled_task(mut display: Co5300) -> ! {
             DisplayAction::Pulse(color) => display.clear(color).await,
             DisplayAction::Off => display.clear(0).await,
         }
-        display.set_brightness(50).await;
+        display.set_brightness(100).await;
     }
 }
 
