@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use embassy_rp::{gpio::Output, peripherals::PIO0, pio_programs::spi::Spi, spi::Async};
-use embassy_time::{Duration, Timer};
+use embassy_time::Timer;
 
 const WIDTH: usize = 466;
 const HEIGHT: usize = 466;
@@ -107,7 +107,7 @@ impl Co5300 {
         self.write(&[REG_WRITE, 0, CMD_SLPOUT, 0]).await;
         // TODO: this is probably wrong (the doc says it
         //       only needs to be 5ms)
-        Timer::after(Duration::from_millis(120)).await;
+        Timer::after_millis(120).await;
 
         // 0x80 -> SPI write SRAM enable
         self.write(&[REG_WRITE, 0, CMD_SET_SPI_MODE, 0, 0x80]).await;
@@ -120,7 +120,7 @@ impl Co5300 {
 
         self.write(&[REG_WRITE, 0, CMD_DISPON, 0]).await;
         // TODO: can't see anything in the docs that requires this
-        Timer::after(Duration::from_millis(10)).await;
+        Timer::after_millis(10).await;
 
         self.write(&[REG_WRITE, 0, CMD_WRDISBV, 0, 0xa0]).await;
         self.write(&[REG_WRITE, 0, CMD_INVOFF, 0]).await;
@@ -131,11 +131,11 @@ impl Co5300 {
     /// Reset the LCD
     pub async fn reset(&mut self) {
         self.reset.set_high();
-        Timer::after(Duration::from_millis(50)).await;
+        Timer::after_millis(1).await;
         self.reset.set_low();
-        Timer::after(Duration::from_millis(50)).await;
+        Timer::after_millis(1).await;
         self.reset.set_high();
-        Timer::after(Duration::from_millis(300)).await;
+        Timer::after_millis(5).await;
     }
 
     /// Initialize the LCD
