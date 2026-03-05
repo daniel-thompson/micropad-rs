@@ -1,15 +1,19 @@
 #![no_std]
 #![no_main]
 
-use core::fmt::Write;
+use core::{f32::consts::PI, fmt::Write};
 
 use crate::{
     co5300::Co5300,
     cst9217::{Cst9217, TouchData},
+    math::MathExt,
 };
 use defmt::unwrap;
 use embassy_executor::Spawner;
-use embassy_futures::join::join;
+use embassy_futures::{
+    join::join,
+    select::{Either, select},
+};
 use embassy_rp::{
     binary_info, bind_interrupts,
     block::ImageDef,
@@ -44,6 +48,7 @@ mod co5300;
 mod cst9217;
 mod io;
 mod logger;
+mod math;
 mod shell;
 
 /// Tell the Boot ROM about our application
@@ -65,7 +70,7 @@ enum Event {
 
 static EVENT_QUEUE: Channel<CriticalSectionRawMutex, Event, 4> = Channel::new();
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum DisplayAction {
     Solid(u16),
     Pulse(u16),
@@ -76,17 +81,42 @@ static DISPLAY_QUEUE: Channel<CriticalSectionRawMutex, DisplayAction, 4> = Chann
 
 #[embassy_executor::task]
 async fn amoled_task(mut display: Co5300) -> ! {
+    let mut pulse: f32 = 0.0;
+
     display.init().await;
 
     loop {
-        let action = DISPLAY_QUEUE.receive().await;
-        display.set_brightness(0).await;
-        match action {
-            DisplayAction::Solid(color) => display.clear(color).await,
-            DisplayAction::Pulse(color) => display.clear(color).await,
-            DisplayAction::Off => display.clear(0).await,
+        match select(DISPLAY_QUEUE.receive(), Timer::after_millis(25)).await {
+            Either::First(action) => {
+                if current_action != action {
+                    display.set_brightness(0).await;
+                    match action {
+                        DisplayAction::Solid(color) => {
+                            pulse = 0.0;
+                            display.clear(color).await;
+                        }
+                        DisplayAction::Pulse(color) => {
+                            pulse = PI / 2.0;
+                            display.clear(color).await;
+                        }
+                        DisplayAction::Off => {
+                            pulse = 0.0;
+                            display.clear(0).await;
+                        }
+                    }
+                    display.set_brightness(100).await;
+                    current_action = action;
+                }
+            }
+            Either::Second(_) => {
+                if pulse != 0.0 {
+                    display
+                        .set_brightness(((pulse.qsin() + 1.0) * 15.0) as u8 + 70)
+                        .await;
+                    pulse += PI / 24.0;
+                }
+            }
         }
-        display.set_brightness(100).await;
     }
 }
 
@@ -146,13 +176,13 @@ impl RequestHandler for MyRequestHandler {
         let green = data[0] & 0x02 != 0;
         let blue = data[0] & 0x04 != 0;
         let dim = data[0] & 0x10 != 0;
-        let pulse = data[0] & 0x30 <= 0x20;
+        let pulse = data[0] & 0x30 >= 0x20;
 
         let mut color = if red { 0xf800 } else { 0 }
             | if green { 0x07e0 } else { 0 }
             | if blue { 0x001f } else { 0 };
         if dim {
-            color = (color & 0xe79c) >> 2;
+            color = (color & 0xe79c) >> 1;
         }
 
         let result = DISPLAY_QUEUE.try_send(if !red && !green && !blue {
