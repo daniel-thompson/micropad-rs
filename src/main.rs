@@ -39,6 +39,7 @@ use embassy_usb::{
     },
     control::OutResponse,
 };
+use embedded_graphics::{pixelcolor::Rgb565, prelude::IntoStorage};
 use static_cell::StaticCell;
 use usbd_hid::descriptor::{AsInputReport, SerializedDescriptor, generator_prelude::*};
 
@@ -81,9 +82,27 @@ static DISPLAY_QUEUE: Channel<CriticalSectionRawMutex, DisplayAction, 4> = Chann
 
 #[embassy_executor::task]
 async fn amoled_task(mut display: Co5300) -> ! {
+    let mut current_action = DisplayAction::Off;
     let mut pulse: f32 = 0.0;
 
     display.init().await;
+
+    // render the splash image
+    display.set_brightness(0).await;
+    Timer::after_secs(1).await;
+    let splash = include_bytes!("../assets/splash.qoi");
+    let image = tinyqoi::Qoi::new(splash).unwrap();
+    let mut pixels = image.pixels().map(|p| Rgb565::from(p).into_storage());
+    for y in 0..233 {
+        let mut line = [0u8; 4 * 466];
+        for x in 0..(466 * 2) {
+            let pixel = pixels.next().unwrap_or(0);
+            line[2 * x] = (pixel >> 8) as u8;
+            line[2 * x + 1] = pixel as u8;
+        }
+        display.display_window(0, 2 * y, 466, 2, &line).await;
+    }
+    display.set_brightness(33).await;
 
     loop {
         match select(DISPLAY_QUEUE.receive(), Timer::after_millis(25)).await {
