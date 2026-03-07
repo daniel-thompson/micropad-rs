@@ -7,6 +7,7 @@ use crate::{
     co5300::Co5300,
     cst9217::{Cst9217, TouchData},
     math::MathExt,
+    qspi::Spi,
 };
 use defmt::unwrap;
 use embassy_executor::Spawner;
@@ -22,7 +23,6 @@ use embassy_rp::{
     i2c, otp,
     peripherals::{DMA_CH0, DMA_CH1, I2C1, PIO0, USB},
     pio,
-    pio_programs::spi::Spi,
     spi::{self},
     usb::{self, Driver},
 };
@@ -50,6 +50,7 @@ mod cst9217;
 mod io;
 mod logger;
 mod math;
+mod qspi;
 mod shell;
 
 /// Tell the Boot ROM about our application
@@ -87,22 +88,23 @@ async fn amoled_task(mut display: Co5300) -> ! {
 
     display.init().await;
 
+    /* // Tearing test
+    let mut color = 0xf000;
+    for _ in 0..50 {
+        display.fill(color).await;
+        Timer::after_millis(125).await;
+        color = (color >> 1) | (color << 15);
+    }*/
+
     // render the splash image
     display.set_brightness(0).await;
-    Timer::after_secs(1).await;
     let splash = include_bytes!("../assets/splash.qoi");
-    let image = tinyqoi::Qoi::new(splash).unwrap();
-    let mut pixels = image.pixels().map(|p| Rgb565::from(p).into_storage());
-    for y in 0..233 {
-        let mut line = [0u8; 4 * 466];
-        for x in 0..(466 * 2) {
-            let pixel = pixels.next().unwrap_or(0);
-            line[2 * x] = (pixel >> 8) as u8;
-            line[2 * x + 1] = pixel as u8;
-        }
-        display.display_window(0, 2 * y, 466, 2, &line).await;
+    if let Ok(image) = tinyqoi::Qoi::new(splash) {
+        display
+            .blit(image.pixels().map(|p| Rgb565::from(p).into_storage()))
+            .await;
+        display.set_brightness(33).await;
     }
-    display.set_brightness(33).await;
 
     loop {
         match select(DISPLAY_QUEUE.receive(), Timer::after_millis(25)).await {
@@ -112,15 +114,15 @@ async fn amoled_task(mut display: Co5300) -> ! {
                     match action {
                         DisplayAction::Solid(color) => {
                             pulse = 0.0;
-                            display.clear(color).await;
+                            display.fill(color).await;
                         }
                         DisplayAction::Pulse(color) => {
                             pulse = PI / 2.0;
-                            display.clear(color).await;
+                            display.fill(color).await;
                         }
                         DisplayAction::Off => {
                             pulse = 0.0;
-                            display.clear(0).await;
+                            display.fill(0).await;
                         }
                     }
                     display.set_brightness(100).await;
@@ -317,13 +319,14 @@ async fn main(spawner: Spawner) {
         let lcd_scl = peripherals.PIN_11;
         let lcd_sio0 = peripherals.PIN_12;
         let lcd_si1 = peripherals.PIN_13;
-        //let lcd_si2 = peripherals.PIN_14;
-        //let lcd_si3 = peripherals.PIN_15;
+        let lcd_si2 = peripherals.PIN_14;
+        let lcd_si3 = peripherals.PIN_15;
         let lcd_reset = peripherals.PIN_16;
         //let lcd_te = peripherals.PIN_17;
 
         let mut config = spi::Config::default();
-        config.frequency = 33333333;
+        // CO5300 is good for 50MHz but the RP2350 PIO caps out at 150MHz
+        config.frequency = 150000000 / 4;
 
         let pio::Pio {
             mut common, sm0, ..
@@ -335,6 +338,8 @@ async fn main(spawner: Spawner) {
             lcd_scl,
             lcd_sio0,
             lcd_si1,
+            lcd_si2,
+            lcd_si3,
             peripherals.DMA_CH0,
             peripherals.DMA_CH1,
             Irqs,

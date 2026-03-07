@@ -1,13 +1,20 @@
 #![allow(dead_code)]
 
-use embassy_rp::{gpio::Output, peripherals::PIO0, pio_programs::spi::Spi, spi::Async};
+use embassy_rp::{gpio::Output, peripherals::PIO0, spi::Async};
 use embassy_time::Timer;
+
+use crate::qspi::Spi;
 
 const WIDTH: usize = 466;
 const HEIGHT: usize = 466;
 
 const REG_WRITE: u8 = 0x02;
-const PIXEL_WRITE: u8 = 0x02;
+//const PIXEL_WRITE: u8 = 0x02;
+const PIXEL_WRITE: u8 = 0x12;
+const PIXEL_WRITE_QUAD3: u8 = (((PIXEL_WRITE >> 7) & 1) << 4) | ((PIXEL_WRITE >> 6) & 1);
+const PIXEL_WRITE_QUAD2: u8 = (((PIXEL_WRITE >> 5) & 1) << 4) | ((PIXEL_WRITE >> 4) & 1);
+const PIXEL_WRITE_QUAD1: u8 = (((PIXEL_WRITE >> 3) & 1) << 4) | ((PIXEL_WRITE >> 2) & 1);
+const PIXEL_WRITE_QUAD0: u8 = (((PIXEL_WRITE >> 1) & 1) << 4) | (PIXEL_WRITE & 1);
 
 /// Sleep out
 const CMD_SLPOUT: u8 = 0x11;
@@ -63,9 +70,17 @@ impl Co5300 {
         Self { spi, cs, reset }
     }
 
-    async fn write(&mut self, buf: &[u8]) {
+    async fn reg_write(&mut self, buf: &[u8]) {
+        let mut vec = heapless::Vec::<u8, 256>::new();
+        for byte in buf.iter() {
+            let _ = vec.push((((*byte >> 7) & 1) << 4) | ((*byte >> 6) & 1));
+            let _ = vec.push((((*byte >> 5) & 1) << 4) | ((*byte >> 4) & 1));
+            let _ = vec.push((((*byte >> 3) & 1) << 4) | ((*byte >> 2) & 1));
+            let _ = vec.push((((*byte >> 1) & 1) << 4) | (*byte & 1));
+        }
+
         self.cs.set_low();
-        let _ = self.spi.write(&buf).await;
+        let _ = self.spi.write(&vec).await;
         self.cs.set_high();
     }
 
@@ -75,7 +90,7 @@ impl Co5300 {
         let x_end = x_end + 6 - 1;
         let y_end = y_end - 1;
 
-        self.write(&[
+        self.reg_write(&[
             REG_WRITE,
             0,
             CMD_CASET,
@@ -87,7 +102,7 @@ impl Co5300 {
         ])
         .await;
 
-        self.write(&[
+        self.reg_write(&[
             REG_WRITE,
             0,
             CMD_RASET,
@@ -99,84 +114,102 @@ impl Co5300 {
         ])
         .await;
 
-        self.write(&[REG_WRITE, 0, CMD_RAMWR, 0]).await;
+        self.reg_write(&[REG_WRITE, 0, CMD_RAMWR, 0]).await;
     }
 
-    /// Initialize the lcd register
-    pub async fn init_reg(&mut self) {
-        self.write(&[REG_WRITE, 0, CMD_SLPOUT, 0]).await;
-        // TODO: this is probably wrong (the doc says it
-        //       only needs to be 5ms)
-        Timer::after_millis(120).await;
-
-        // 0x80 -> SPI write SRAM enable
-        self.write(&[REG_WRITE, 0, CMD_SET_SPI_MODE, 0, 0x80]).await;
-
-        self.write(&[REG_WRITE, 0, CMD_STESL, 0, 0x01, 0xd7]).await;
-        self.write(&[REG_WRITE, 0, CMD_TEON, 0, 0x00]).await;
-
-        // Brightness control block on, display dimming control off
-        self.write(&[REG_WRITE, 0, CMD_WRCTRLD, 0, 0x20]).await;
-
-        self.write(&[REG_WRITE, 0, CMD_DISPON, 0]).await;
-        // TODO: can't see anything in the docs that requires this
-        Timer::after_millis(10).await;
-
-        self.write(&[REG_WRITE, 0, CMD_WRDISBV, 0, 0xa0]).await;
-        self.write(&[REG_WRITE, 0, CMD_INVOFF, 0]).await;
-        self.write(&[REG_WRITE, 0, CMD_MADCTL, 0, 0x00]).await;
-        self.write(&[REG_WRITE, 0, CMD_COLMOD, 0, 0x05]).await;
-    }
-
-    /// Reset the LCD
-    pub async fn reset(&mut self) {
+    /// Initialize the display
+    pub async fn init(&mut self) {
+        // Hard reset the panel
         self.reset.set_high();
         Timer::after_millis(1).await;
         self.reset.set_low();
         Timer::after_millis(1).await;
         self.reset.set_high();
         Timer::after_millis(5).await;
+
+        self.reg_write(&[REG_WRITE, 0, CMD_SLPOUT, 0]).await;
+        Timer::after_millis(120).await;
+
+        // 0x80 -> SPI write SRAM enable
+        self.reg_write(&[REG_WRITE, 0, CMD_SET_SPI_MODE, 0, 0x80])
+            .await;
+
+        self.reg_write(&[REG_WRITE, 0, CMD_STESL, 0, 0x01, 0xd7])
+            .await;
+        self.reg_write(&[REG_WRITE, 0, CMD_TEON, 0, 0x00]).await;
+
+        // Brightness control block on, display dimming control off
+        self.reg_write(&[REG_WRITE, 0, CMD_WRCTRLD, 0, 0x20]).await;
+
+        self.reg_write(&[REG_WRITE, 0, CMD_DISPON, 0]).await;
+        // TODO: can't see anything in the docs that requires this
+        Timer::after_millis(10).await;
+
+        self.reg_write(&[REG_WRITE, 0, CMD_WRDISBV, 0, 0xa0]).await;
+        self.reg_write(&[REG_WRITE, 0, CMD_INVOFF, 0]).await;
+        self.reg_write(&[REG_WRITE, 0, CMD_MADCTL, 0, 0x00]).await;
+        self.reg_write(&[REG_WRITE, 0, CMD_COLMOD, 0, 0x05]).await;
     }
 
-    /// Initialize the LCD
-    pub async fn init(&mut self) {
-        self.reset().await;
-        self.init_reg().await;
-    }
-
-    /// Set AMOLED brightness
+    /// Set display brightness
     pub async fn set_brightness(&mut self, brightness: u8) {
         let brightness = (brightness.min(100) as u16 * 255 / 100) as u8;
-        self.write(&[REG_WRITE, 0, CMD_WRDISBV, 0, brightness])
+        self.reg_write(&[REG_WRITE, 0, CMD_WRDISBV, 0, brightness])
+            .await;
+    }
+
+    pub async fn blit_window(
+        &mut self,
+        x_start: u32,
+        y_start: u32,
+        x_end: u32,
+        y_end: u32,
+        mut pixels: impl Iterator<Item = u16>,
+    ) {
+        self.set_window(x_start, y_start, x_end, y_end).await;
+
+        self.cs.set_low();
+
+        let _ = self
+            .spi
+            .write(&[
+                PIXEL_WRITE_QUAD3,
+                PIXEL_WRITE_QUAD2,
+                PIXEL_WRITE_QUAD1,
+                PIXEL_WRITE_QUAD0,
+                0,
+                CMD_RAMWR,
+                0,
+            ])
+            .await;
+
+        let mut line = [0u8; WIDTH * 2];
+        for _ in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let color = pixels.next().unwrap_or(0xf800);
+                line[2 * x] = (color >> 8) as u8;
+                line[2 * x + 1] = color as u8;
+            }
+            let _ = self.spi.write(&line).await;
+        }
+
+        self.cs.set_high();
+    }
+
+    pub async fn blit(&mut self, pixels: impl Iterator<Item = u16>) {
+        self.blit_window(0, 0, WIDTH as u32, HEIGHT as u32, pixels)
             .await;
     }
 
     /// Clear screen
-    pub async fn clear(&mut self, color: u16) {
-        let mut line = [0u8; WIDTH * 2];
-        for i in 0..WIDTH {
-            line[2 * i] = (color >> 8) as u8;
-            line[2 * i + 1] = color as u8;
-        }
-
-        self.set_window(0, 0, WIDTH as u32, HEIGHT as u32).await;
-
-        self.cs.set_low();
-        let _ = self.spi.write(&[PIXEL_WRITE, 0, CMD_RAMWR, 0]).await;
-        for _ in 0..HEIGHT {
-            let _ = self.spi.write(&line).await;
-        }
-        self.cs.set_high();
+    pub async fn fill(&mut self, color: u16) {
+        self.blit(core::iter::repeat(color)).await;
     }
 
     /// Send data to AMOLED to complete full screen refresh
     pub async fn display(&mut self, image: &[u8; 2 * WIDTH * HEIGHT]) {
-        self.set_window(0, 0, WIDTH as u32, HEIGHT as u32).await;
-
-        self.cs.set_low();
-        let _ = self.spi.write(&[PIXEL_WRITE, 0, CMD_RAMWR, 0]).await;
-        let _ = self.spi.write(image).await;
-        self.cs.set_high();
+        self.display_window(0, 0, WIDTH as u32, HEIGHT as u32, image)
+            .await;
     }
 
     /// Send data to AMOLED to complete partial refresh

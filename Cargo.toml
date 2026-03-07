@@ -34,3 +34,8 @@ embedded-hal-async = "1.0.0"
 usbd-hid = "0.9.0"
 tinyqoi = "0.2.0"
 embedded-graphics = "0.8.2"
+# These four were added to allow the qspi code to be built
+embedded-hal-02 = { package = "embedded-hal", version = "0.2.6", features = ["unproven"] }
+fixed = "1.29.0"
+pio = "0.3.0"
+embedded-hal-1 = { package = "embedded-hal", version = "1.0" }
