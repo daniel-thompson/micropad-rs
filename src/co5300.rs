@@ -1,6 +1,10 @@
 #![allow(dead_code)]
 
-use embassy_rp::{gpio::Output, peripherals::PIO0, spi::Async};
+use embassy_rp::{
+    gpio::{Input, Output},
+    peripherals::PIO0,
+    spi::Async,
+};
 use embassy_time::Timer;
 
 use crate::qspi::Spi;
@@ -59,6 +63,7 @@ pub struct Co5300 {
     spi: Spi<'static, PIO0, 0, Async>,
     cs: Output<'static>,
     reset: Output<'static>,
+    teo: Option<Input<'static>>,
 }
 
 impl Co5300 {
@@ -66,8 +71,14 @@ impl Co5300 {
         spi: Spi<'static, PIO0, 0, Async>,
         cs: Output<'static>,
         reset: Output<'static>,
+        teo: Option<Input<'static>>,
     ) -> Self {
-        Self { spi, cs, reset }
+        Self {
+            spi,
+            cs,
+            reset,
+            teo,
+        }
     }
 
     async fn reg_write(&mut self, buf: &[u8]) {
@@ -85,7 +96,7 @@ impl Co5300 {
     }
 
     // Sets the start position and size of the display area
-    pub async fn set_window(&mut self, x_start: u32, y_start: u32, x_end: u32, y_end: u32) {
+    async fn set_window(&mut self, x_start: u32, y_start: u32, x_end: u32, y_end: u32) {
         let x_start = x_start + 6;
         let x_end = x_end + 6 - 1;
         let y_end = y_end - 1;
@@ -164,7 +175,7 @@ impl Co5300 {
         y_start: u32,
         x_end: u32,
         y_end: u32,
-        mut pixels: impl Iterator<Item = u16>,
+        pixels: impl Iterator<Item = u16>,
     ) {
         self.set_window(x_start, y_start, x_end, y_end).await;
 
@@ -183,20 +194,22 @@ impl Co5300 {
             ])
             .await;
 
-        let mut line = [0u8; WIDTH * 2];
-        for _ in 0..HEIGHT {
-            for x in 0..WIDTH {
-                let color = pixels.next().unwrap_or(0xf800);
-                line[2 * x] = (color >> 8) as u8;
-                line[2 * x + 1] = color as u8;
-            }
-            let _ = self.spi.write(&line).await;
-        }
+        let width = (x_end - x_start) as usize;
+        let height = (y_end - y_start) as usize;
+        let _ = self
+            .spi
+            .write_multibyte_iter(pixels.take(width * height).map(|x| x.to_be_bytes()))
+            .await;
 
         self.cs.set_high();
     }
 
     pub async fn blit(&mut self, pixels: impl Iterator<Item = u16>) {
+        // Try to avoid
+        if let Some(teo) = self.teo.as_mut() {
+            teo.wait_for_falling_edge().await;
+        }
+
         self.blit_window(0, 0, WIDTH as u32, HEIGHT as u32, pixels)
             .await;
     }
@@ -204,12 +217,6 @@ impl Co5300 {
     /// Clear screen
     pub async fn fill(&mut self, color: u16) {
         self.blit(core::iter::repeat(color)).await;
-    }
-
-    /// Send data to AMOLED to complete full screen refresh
-    pub async fn display(&mut self, image: &[u8; 2 * WIDTH * HEIGHT]) {
-        self.display_window(0, 0, WIDTH as u32, HEIGHT as u32, image)
-            .await;
     }
 
     /// Send data to AMOLED to complete partial refresh
@@ -224,8 +231,25 @@ impl Co5300 {
         self.set_window(x_start, y_start, x_end, y_end).await;
 
         self.cs.set_low();
-        let _ = self.spi.write(&[PIXEL_WRITE, 0, CMD_RAMWR, 0]).await;
+        let _ = self
+            .spi
+            .write(&[
+                PIXEL_WRITE_QUAD3,
+                PIXEL_WRITE_QUAD2,
+                PIXEL_WRITE_QUAD1,
+                PIXEL_WRITE_QUAD0,
+                0,
+                CMD_RAMWR,
+                0,
+            ])
+            .await;
         let _ = self.spi.write(image).await;
         self.cs.set_high();
+    }
+
+    /// Send data to AMOLED to complete full screen refresh
+    pub async fn display(&mut self, image: &[u8; 2 * WIDTH * HEIGHT]) {
+        self.display_window(0, 0, WIDTH as u32, HEIGHT as u32, image)
+            .await;
     }
 }

@@ -3,6 +3,10 @@ name = "micropad"
 version = "0.1.0"
 edition = "2024"
 
+[profile.release]
+opt-level = "s"
+lto = "fat"
+
 [dependencies]
 cortex-m = "0.7.6"
 cortex-m-rt = "0.7.0"

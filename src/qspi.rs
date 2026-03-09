@@ -375,6 +375,78 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Async> {
         Ok(())
     }
 
+    /// Write data to SPI from a byte iterator using DMA.
+    pub async fn write_byte_iter(&mut self, iter: impl Iterator<Item = u8>) -> Result<(), Error> {
+        self.write_multibyte_iter(iter.map(|x| [x])).await
+    }
+
+    /// Write data to SPI from an multi-byte iterator using DMA.
+    ///
+    /// If you have an iterator that generates RGB565 (u16) pixels then it is
+    /// very elegant to use `write_iter()` with the following iterator.
+    ///
+    ///     [0x1234u16, 0x5678].iter().flat_map(|x| x.to_be_bytes())
+    ///
+    /// Sadly the above generates extremely poor code undoing (and then some)
+    /// all the benefits of allowing the CPU to generate the next block of data
+    /// whilst the DMA copies the previous block.
+    ///
+    /// To mitigate this we provide this marginally less attractive but faster
+    /// version (at the time of writing is a around 2.5x faster) that receives
+    /// multiple bytes from the iterator at once:
+    ///
+    ///     [0x1234u16, 0x5678].iter().map(|x| x.to_be_bytes())
+    ///
+    /// The improved performance comes from avoiding spliting a pixel between
+    /// two iterations which the Rust optimizer (as of 1.94) cannot recombine.
+    pub async fn write_multibyte_iter<const N: usize>(
+        &mut self,
+        mut iter: impl Iterator<Item = [u8; N]>,
+    ) -> Result<(), Error> {
+        let mut buf = [0u8; 512];
+        let mut new_buf = [0u8; 512];
+
+        let mut len = buf.len();
+        for i in 0..(buf.len() / N) {
+            let Some(val) = iter.next() else {
+                len = N * i;
+                break;
+            };
+            buf[N * i..N * (i + 1)].copy_from_slice(&val);
+        }
+
+        let tx = self.sm.tx();
+
+        let mut tx_ch = self.tx_dma.as_mut().unwrap().reborrow();
+        let mut tx_transfer = tx.dma_push(&mut tx_ch, &buf[0..len], false);
+
+        loop {
+            if len < buf.len() {
+                tx_transfer.await;
+                return Ok(());
+            }
+
+            len = new_buf.len();
+            for i in 0..(new_buf.len() / N) {
+                let Some(val) = iter.next() else {
+                    len = N * i;
+                    break;
+                };
+                new_buf[N * i..N * (i + 1)].copy_from_slice(&val);
+            }
+
+            tx_transfer.await;
+
+            if len == 0 {
+                return Ok(());
+            }
+            buf = new_buf;
+
+            tx_ch = self.tx_dma.as_mut().unwrap().reborrow();
+            tx_transfer = tx.dma_push(&mut tx_ch, &buf[0..len], false);
+        }
+    }
+
     /// Transfer data to SPI using DMA.
     pub async fn transfer(&mut self, rx_buffer: &mut [u8], tx_buffer: &[u8]) -> Result<(), Error> {
         self.transfer_inner(rx_buffer, tx_buffer).await
