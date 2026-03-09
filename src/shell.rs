@@ -12,6 +12,7 @@ use nut_shell::{
 };
 
 use crate::{
+    DISPLAY_QUEUE, DisplayAction,
     io::{CdcAcmClassExt, OutputBuffer},
     logger::LOG_PIPE,
 };
@@ -116,10 +117,27 @@ const SYSTEM_DIR: Directory<PadAccessLevel> = Directory {
     access_level: PadAccessLevel::User,
 };
 
+pub const CMD_TEST_TEAR: CommandMeta<PadAccessLevel> = CommandMeta {
+    id: "test_tear",
+    name: "tear",
+    description: "Run a display tear test",
+    access_level: PadAccessLevel::User,
+    kind: CommandKind::Async,
+    min_args: 0,
+    max_args: 0,
+};
+
+const TEST_DIR: Directory<PadAccessLevel> = Directory {
+    name: "test",
+    children: &[Node::Command(&CMD_TEST_TEAR)],
+    access_level: PadAccessLevel::User,
+};
+
 pub const ROOT: Directory<PadAccessLevel> = Directory {
     name: "/",
     children: &[
         Node::Directory(&SYSTEM_DIR),
+        Node::Directory(&TEST_DIR),
         Node::Command(&CMD_DELAY),
         Node::Command(&CMD_LOGLEVEL),
     ],
@@ -165,6 +183,14 @@ impl CommandHandler<DefaultConfig> for PadHandler {
                 let mut msg = heapless::String::<64>::new();
                 write!(msg, "Delayed for {} second(s)", seconds).ok();
                 Ok(Response::success(&msg).indented().indented())
+            }
+            "test_tear" => {
+                let mut color = 0xe000;
+                for _ in 0..250 {
+                    DISPLAY_QUEUE.send(DisplayAction::Solid(color)).await;
+                    color = (color >> 15) | (color << 1);
+                }
+                Ok(Response::success(""))
             }
             _ => Err(CliError::CommandNotFound),
         }
