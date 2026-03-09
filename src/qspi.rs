@@ -51,7 +51,7 @@ impl<'d, PIO: Instance> PioSpiProgram<'d, PIO> {
                         ; transitions on the trailing edge, or some time before the first leading edge.
 
                         out pins, 4 side 0 [1] ; Stall here on empty (sideset proceeds even if
-                        in pins, 4  side 1 [1] ; instruction stalls, so we stall with SCK low)
+                        nop          side 1 [1] ; instruction stalls, so we stall with SCK low)
                     "#
                 );
 
@@ -132,7 +132,7 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
 
         cfg.use_program(&program.prg, &[&clk_pin]);
         cfg.set_out_pins(&[&io0_pin, &io1_pin, &io2_pin, &io3_pin]);
-        cfg.set_in_pins(&[]);
+        cfg.set_in_pins(&[&io0_pin, &io1_pin, &io2_pin, &io3_pin]);
 
         cfg.shift_in.auto_fill = true;
         cfg.shift_in.direction = ShiftDirection::Left;
@@ -154,7 +154,6 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
             Direction::Out,
             &[&clk_pin, &io0_pin, &io1_pin, &io2_pin, &io3_pin],
         );
-        sm.set_pin_dirs(Direction::In, &[]);
 
         sm.set_enable(true);
 
@@ -354,32 +353,24 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Async> {
 
     /// Read data from SPI using DMA.
     pub async fn read(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
-        let (rx, tx) = self.sm.rx_tx();
-
-        let len = buffer.len();
+        let rx = self.sm.rx();
 
         let mut rx_ch = self.rx_dma.as_mut().unwrap().reborrow();
         let rx_transfer = rx.dma_pull(&mut rx_ch, buffer, false);
 
-        let mut tx_ch = self.tx_dma.as_mut().unwrap().reborrow();
-        let tx_transfer = tx.dma_push_zeros::<u8>(&mut tx_ch, len);
-
-        join(tx_transfer, rx_transfer).await;
+        rx_transfer.await;
 
         Ok(())
     }
 
     /// Write data to SPI using DMA.
     pub async fn write(&mut self, buffer: &[u8]) -> Result<(), Error> {
-        let (rx, tx) = self.sm.rx_tx();
-
-        let mut rx_ch = self.rx_dma.as_mut().unwrap().reborrow();
-        let rx_transfer = rx.dma_pull_discard::<u8>(&mut rx_ch, buffer.len());
+        let tx = self.sm.tx();
 
         let mut tx_ch = self.tx_dma.as_mut().unwrap().reborrow();
         let tx_transfer = tx.dma_push(&mut tx_ch, buffer, false);
 
-        join(tx_transfer, rx_transfer).await;
+        tx_transfer.await;
 
         Ok(())
     }
