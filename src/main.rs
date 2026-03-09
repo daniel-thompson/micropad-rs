@@ -19,7 +19,7 @@ use embassy_rp::{
     binary_info, bind_interrupts,
     block::ImageDef,
     dma,
-    gpio::{Level, Output},
+    gpio::{Input, Level, Output, Pull},
     i2c, otp,
     peripherals::{DMA_CH0, DMA_CH1, I2C1, PIO0, USB},
     pio,
@@ -88,14 +88,6 @@ async fn amoled_task(mut display: Co5300) -> ! {
 
     display.init().await;
 
-    /* // Tearing test
-    let mut color = 0xf000;
-    for _ in 0..50 {
-        display.fill(color).await;
-        Timer::after_millis(125).await;
-        color = (color >> 1) | (color << 15);
-    }*/
-
     // render the splash image
     display.set_brightness(0).await;
     let splash = include_bytes!("../assets/splash.qoi");
@@ -110,7 +102,7 @@ async fn amoled_task(mut display: Co5300) -> ! {
         match select(DISPLAY_QUEUE.receive(), Timer::after_millis(25)).await {
             Either::First(action) => {
                 if current_action != action {
-                    display.set_brightness(0).await;
+                    //display.set_brightness(0).await;
                     match action {
                         DisplayAction::Solid(color) => {
                             pulse = 0.0;
@@ -322,7 +314,7 @@ async fn main(spawner: Spawner) {
         let lcd_si2 = peripherals.PIN_14;
         let lcd_si3 = peripherals.PIN_15;
         let lcd_reset = peripherals.PIN_16;
-        //let lcd_te = peripherals.PIN_17;
+        let lcd_te = peripherals.PIN_17;
 
         let mut config = spi::Config::default();
         // CO5300 is good for 50MHz but the RP2350 PIO caps out at 150MHz
@@ -350,6 +342,7 @@ async fn main(spawner: Spawner) {
             lcd_spi,
             Output::new(lcd_cs, Level::High),
             Output::new(lcd_reset, Level::High),
+            Some(Input::new(lcd_te, Pull::Up)),
         )
     };
     spawner.spawn(unwrap!(amoled_task(display)));
