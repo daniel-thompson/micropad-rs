@@ -27,7 +27,7 @@ use embassy_rp::{
     usb::{self, Driver},
 };
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
-use embassy_time::Timer;
+use embassy_time::{Instant, Timer};
 use embassy_usb::{
     UsbDevice,
     class::{
@@ -77,9 +77,33 @@ enum DisplayAction {
     Solid(u16),
     Pulse(u16),
     Off,
+    Benchmark,
 }
 
 static DISPLAY_QUEUE: Channel<CriticalSectionRawMutex, DisplayAction, 4> = Channel::new();
+
+const SPLASH: &[u8] = include_bytes!("../assets/splash.qoi");
+const GEMINI: &[u8] = include_bytes!("../assets/gemini.qoi");
+
+async fn display_benchmark(display: &mut Co5300) {
+    let then = Instant::now();
+    display.blit(0, 0, 466, 466, core::iter::repeat(0)).await;
+    log::info!("blit 0x0000     {}µs", (Instant::now() - then).as_micros());
+
+    if let Ok(image) = tinyqoi::Qoi::new(SPLASH) {
+        let px = image.pixels().map(|p| Rgb565::from(p).into_storage());
+        let then = Instant::now();
+        display.blit(0, 0, 466, 466, px).await;
+        log::info!("blit splash     {}µs", (Instant::now() - then).as_micros());
+    }
+
+    if let Ok(image) = tinyqoi::Qoi::new(GEMINI) {
+        let px = image.pixels().map(|p| Rgb565::from(p).into_storage());
+        let then = Instant::now();
+        display.blit(0, 0, 466, 466, px).await;
+        log::info!("blit pad #1     {}µs", (Instant::now() - then).as_micros());
+    }
+}
 
 #[embassy_executor::task]
 async fn amoled_task(mut display: Co5300) -> ! {
@@ -90,8 +114,7 @@ async fn amoled_task(mut display: Co5300) -> ! {
 
     // render the splash image
     display.set_brightness(0).await;
-    let splash = include_bytes!("../assets/splash.qoi");
-    if let Ok(image) = tinyqoi::Qoi::new(splash) {
+    if let Ok(image) = tinyqoi::Qoi::new(SPLASH) {
         display
             .blit_screen(image.pixels().map(|p| Rgb565::from(p).into_storage()))
             .await;
@@ -115,6 +138,10 @@ async fn amoled_task(mut display: Co5300) -> ! {
                         DisplayAction::Off => {
                             pulse = 0.0;
                             display.fill_screen(0).await;
+                        }
+                        DisplayAction::Benchmark => {
+                            pulse = 0.0;
+                            display_benchmark(&mut display).await;
                         }
                     }
                     display.set_brightness(100).await;

@@ -117,6 +117,16 @@ const SYSTEM_DIR: Directory<PadAccessLevel> = Directory {
     access_level: PadAccessLevel::User,
 };
 
+pub const CMD_TEST_BENCH: CommandMeta<PadAccessLevel> = CommandMeta {
+    id: "test_bench",
+    name: "benchmark",
+    description: "Run a display drawing benchmark",
+    access_level: PadAccessLevel::User,
+    kind: CommandKind::Async,
+    min_args: 0,
+    max_args: 0,
+};
+
 pub const CMD_TEST_TEAR: CommandMeta<PadAccessLevel> = CommandMeta {
     id: "test_tear",
     name: "tear",
@@ -129,7 +139,10 @@ pub const CMD_TEST_TEAR: CommandMeta<PadAccessLevel> = CommandMeta {
 
 const TEST_DIR: Directory<PadAccessLevel> = Directory {
     name: "test",
-    children: &[Node::Command(&CMD_TEST_TEAR)],
+    children: &[
+        Node::Command(&CMD_TEST_BENCH),
+        Node::Command(&CMD_TEST_TEAR),
+    ],
     access_level: PadAccessLevel::User,
 };
 
@@ -183,6 +196,10 @@ impl CommandHandler<DefaultConfig> for PadHandler {
                 let mut msg = heapless::String::<64>::new();
                 write!(msg, "Delayed for {} second(s)", seconds).ok();
                 Ok(Response::success(&msg).indented().indented())
+            }
+            "test_bench" => {
+                DISPLAY_QUEUE.send(DisplayAction::Benchmark).await;
+                Ok(Response::success(""))
             }
             "test_tear" => {
                 let mut color = 0xe000;
