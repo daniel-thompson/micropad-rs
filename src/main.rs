@@ -93,7 +93,7 @@ async fn amoled_task(mut display: Co5300) -> ! {
     let splash = include_bytes!("../assets/splash.qoi");
     if let Ok(image) = tinyqoi::Qoi::new(splash) {
         display
-            .blit(image.pixels().map(|p| Rgb565::from(p).into_storage()))
+            .blit_screen(image.pixels().map(|p| Rgb565::from(p).into_storage()))
             .await;
         display.set_brightness(33).await;
     }
@@ -106,15 +106,15 @@ async fn amoled_task(mut display: Co5300) -> ! {
                     match action {
                         DisplayAction::Solid(color) => {
                             pulse = 0.0;
-                            display.fill(color).await;
+                            display.fill_screen(color).await;
                         }
                         DisplayAction::Pulse(color) => {
                             pulse = PI / 2.0;
-                            display.fill(color).await;
+                            display.fill_screen(color).await;
                         }
                         DisplayAction::Off => {
                             pulse = 0.0;
-                            display.fill(0).await;
+                            display.fill_screen(0).await;
                         }
                     }
                     display.set_brightness(100).await;

@@ -169,7 +169,7 @@ impl Co5300 {
             .await;
     }
 
-    pub async fn blit_window(
+    pub async fn blit(
         &mut self,
         x_start: u32,
         y_start: u32,
@@ -204,23 +204,23 @@ impl Co5300 {
         self.cs.set_high();
     }
 
-    pub async fn blit(&mut self, pixels: impl Iterator<Item = u16>) {
-        // Try to avoid
+    pub async fn blit_screen(&mut self, pixels: impl Iterator<Item = u16>) {
+        // Wait for the display to start reading the first line from its
+        // internal RAM. This prevents tearing.
         if let Some(teo) = self.teo.as_mut() {
             teo.wait_for_falling_edge().await;
         }
 
-        self.blit_window(0, 0, WIDTH as u32, HEIGHT as u32, pixels)
-            .await;
+        self.blit(0, 0, WIDTH as u32, HEIGHT as u32, pixels).await;
     }
 
     /// Clear screen
-    pub async fn fill(&mut self, color: u16) {
-        self.blit(core::iter::repeat(color)).await;
+    pub async fn fill_screen(&mut self, color: u16) {
+        self.blit_screen(core::iter::repeat(color)).await;
     }
 
     /// Send data to AMOLED to complete partial refresh
-    pub async fn display_window(
+    pub async fn display(
         &mut self,
         x_start: u32,
         y_start: u32,
@@ -248,8 +248,13 @@ impl Co5300 {
     }
 
     /// Send data to AMOLED to complete full screen refresh
-    pub async fn display(&mut self, image: &[u8; 2 * WIDTH * HEIGHT]) {
-        self.display_window(0, 0, WIDTH as u32, HEIGHT as u32, image)
-            .await;
+    pub async fn display_screen(&mut self, image: &[u8; 2 * WIDTH * HEIGHT]) {
+        // Wait for the display to start reading the first line from its
+        // internal RAM. This prevents tearing.
+        if let Some(teo) = self.teo.as_mut() {
+            teo.wait_for_falling_edge().await;
+        }
+
+        self.display(0, 0, WIDTH as u32, HEIGHT as u32, image).await;
     }
 }
