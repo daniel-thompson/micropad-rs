@@ -203,37 +203,26 @@ impl MuteMagicReport {
     }
 }
 
-struct MyRequestHandler {}
+#[derive(Debug)]
+struct MyRequestHandler<F: Fn(ReportId, &[u8])> {
+    set_report_fn: F,
+}
 
-impl RequestHandler for MyRequestHandler {
+impl<F: Fn(ReportId, &[u8])> MyRequestHandler<F> {
+    pub fn new(set_report_fn: F) -> Self {
+        Self { set_report_fn }
+    }
+}
+
+impl<F: Fn(ReportId, &[u8])> RequestHandler for MyRequestHandler<F> {
     fn get_report(&mut self, id: ReportId, _buf: &mut [u8]) -> Option<usize> {
         log::debug!("Get report for {:?}", id);
         None
     }
 
     fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
-        let red = data[0] & 0x01 != 0;
-        let green = data[0] & 0x02 != 0;
-        let blue = data[0] & 0x04 != 0;
-        let dim = data[0] & 0x10 != 0;
-        let pulse = data[0] & 0x30 >= 0x20;
-
-        let mut color = if red { 0xf800 } else { 0 }
-            | if green { 0x07e0 } else { 0 }
-            | if blue { 0x001f } else { 0 };
-        if dim {
-            color = (color & 0xe79c) >> 1;
-        }
-
-        let result = DISPLAY_QUEUE.try_send(if !red && !green && !blue {
-            DisplayAction::Off
-        } else if pulse {
-            DisplayAction::Pulse(color)
-        } else {
-            DisplayAction::Solid(color)
-        });
-        log::debug!("Got report for {:?}: {:?} and sent {:?}", id, data, result);
-
+        log::debug!("Got report for {id:?}: {data:?}");
+        (self.set_report_fn)(id, data);
         OutResponse::Accepted
     }
 
@@ -262,7 +251,33 @@ impl RequestHandler for MyRequestHandler {
 /// respectively.
 #[embassy_executor::task]
 async fn hid_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 3, 8>) -> ! {
-    let mut request_handler = MyRequestHandler {};
+    let mut request_handler = MyRequestHandler::new(|_id, data| {
+        let red = data[0] & 0x01 != 0;
+        let green = data[0] & 0x02 != 0;
+        let blue = data[0] & 0x04 != 0;
+        let dim = data[0] & 0x10 != 0;
+        let pulse = data[0] & 0x30 >= 0x20;
+
+        let mut color = if red { 0xf800 } else { 0 }
+            | if green { 0x07e0 } else { 0 }
+            | if blue { 0x001f } else { 0 };
+        if dim {
+            color = (color & 0xe79c) >> 1;
+        }
+
+        let result = DISPLAY_QUEUE.try_send(if !red && !green && !blue {
+            DisplayAction::Off
+        } else if pulse {
+            DisplayAction::Pulse(color)
+        } else {
+            DisplayAction::Solid(color)
+        });
+
+        if let Err(err) = result {
+            log::warn!("DISPLAY_QUEUE overflow, failed to send: {err:?}");
+        }
+    });
+
     let (reader, mut writer) = hid.split();
 
     // Do stuff with the class!
