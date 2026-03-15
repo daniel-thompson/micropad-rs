@@ -4,8 +4,10 @@
 use core::{f32::consts::PI, fmt::Write};
 
 use crate::{
+    app::application_task,
     co5300::Co5300,
     cst9217::{Cst9217, TouchData},
+    hid::{MuteMagicCommand, MuteMagicReport},
     math::MathExt,
     qspi::Spi,
 };
@@ -37,6 +39,7 @@ use static_cell::StaticCell;
 
 use {defmt_rtt as _, panic_probe as _};
 
+mod app;
 mod co5300;
 mod cst9217;
 mod hid;
@@ -58,9 +61,10 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
 });
 
+#[derive(Debug)]
 enum Event {
     Touch(TouchData),
-    _Nop,
+    MuteMode(MuteMagicCommand),
 }
 
 static EVENT_QUEUE: Channel<CriticalSectionRawMutex, Event, 4> = Channel::new();
@@ -74,6 +78,7 @@ enum DisplayAction {
 }
 
 static DISPLAY_QUEUE: Channel<CriticalSectionRawMutex, DisplayAction, 4> = Channel::new();
+static HID_QUEUE: Channel<CriticalSectionRawMutex, MuteMagicReport, 4> = Channel::new();
 
 const SPLASH: &[u8] = include_bytes!("../assets/splash.qoi");
 const GEMINI: &[u8] = include_bytes!("../assets/gemini.qoi");
@@ -297,6 +302,7 @@ async fn main(spawner: Spawner) {
     let usb = builder.build();
     spawner.spawn(unwrap!(usb_task(usb)));
     spawner.spawn(unwrap!(hid::custom_task(hid)));
+    spawner.spawn(unwrap!(application_task()));
 
     loop {
         cdcacm.wait_connection().await;

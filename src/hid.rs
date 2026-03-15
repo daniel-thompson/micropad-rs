@@ -10,7 +10,7 @@ use embassy_usb::{
 };
 use usbd_hid::descriptor::{AsInputReport, SerializedDescriptor, generator_prelude::*};
 
-use crate::{DISPLAY_QUEUE, DisplayAction, EVENT_QUEUE, Event};
+use crate::{EVENT_QUEUE, Event, HID_QUEUE};
 
 #[derive(Debug)]
 struct HidRequestHandler<F: Fn(ReportId, &[u8])> {
@@ -81,6 +81,39 @@ impl MuteMagicReport {
     }
 }
 
+#[derive(Debug)]
+pub struct MuteMagicCommand {
+    raw: u8,
+}
+
+impl MuteMagicCommand {
+    pub fn new(raw: u8) -> Self {
+        Self { raw }
+    }
+
+    /// Get the color requested by this command
+    pub fn color(&self) -> u16 {
+        let red = self.raw & 0x01 != 0;
+        let green = self.raw & 0x02 != 0;
+        let blue = self.raw & 0x04 != 0;
+        let dim = self.raw & 0x10 != 0;
+
+        let mut color = if red { 0xf800 } else { 0 }
+            | if green { 0x07e0 } else { 0 }
+            | if blue { 0x001f } else { 0 };
+        if dim {
+            color = (color & 0xe79c) >> 1;
+        }
+
+        color
+    }
+
+    /// Does the report request that the output pulse (modulate brightness)?
+    pub fn pulse(&self) -> bool {
+        self.raw & 0x30 >= 0x20
+    }
+}
+
 pub fn custom_config_new() -> HidConfig<'static> {
     HidConfig {
         report_descriptor: MuteMagicReport::desc(),
@@ -99,74 +132,23 @@ pub fn custom_config_new() -> HidConfig<'static> {
 #[embassy_executor::task]
 pub async fn custom_task(hid: HidReaderWriter<'static, Driver<'static, USB>, 3, 8>) -> ! {
     let mut request_handler = HidRequestHandler::new(|_id, data| {
-        let red = data[0] & 0x01 != 0;
-        let green = data[0] & 0x02 != 0;
-        let blue = data[0] & 0x04 != 0;
-        let dim = data[0] & 0x10 != 0;
-        let pulse = data[0] & 0x30 >= 0x20;
-
-        let mut color = if red { 0xf800 } else { 0 }
-            | if green { 0x07e0 } else { 0 }
-            | if blue { 0x001f } else { 0 };
-        if dim {
-            color = (color & 0xe79c) >> 1;
-        }
-
-        let result = DISPLAY_QUEUE.try_send(if !red && !green && !blue {
-            DisplayAction::Off
-        } else if pulse {
-            DisplayAction::Pulse(color)
-        } else {
-            DisplayAction::Solid(color)
-        });
-
-        if let Err(err) = result {
-            log::warn!("DISPLAY_QUEUE overflow, failed to send: {err:?}");
+        let cmd = MuteMagicCommand::new(data[0]);
+        if let Err(err) = EVENT_QUEUE.try_send(Event::MuteMode(cmd)) {
+            log::warn!("EVENT_QUEUE overflow, failed to send: {err:?}");
         }
     });
 
     let (reader, mut writer) = hid.split();
 
-    // Do stuff with the class!
     let in_fut = async {
         loop {
-            loop {
-                let Event::Touch(points) = EVENT_QUEUE.receive().await else {
-                    continue;
-                };
-
-                if points.len() > 0 {
-                    break;
-                }
-            }
-
-            // Create a report with the A key pressed. (no shift modifier)
-            log::debug!("Pressed");
-            let report = MuteMagicReport::press();
+            let report = HID_QUEUE.receive().await;
 
             // Send the report.
             match writer.write_serialize(&report).await {
                 Ok(()) => {}
                 Err(e) => log::warn!("Failed to send report: {:?}", e),
-            };
-
-            // wait for key up
-            loop {
-                let Event::Touch(points) = EVENT_QUEUE.receive().await else {
-                    continue;
-                };
-
-                if points.len() == 0 {
-                    break;
-                }
             }
-
-            log::debug!("Released");
-            let report = MuteMagicReport::release();
-            match writer.write_serialize(&report).await {
-                Ok(()) => {}
-                Err(e) => log::warn!("Failed to send report: {:?}", e),
-            };
         }
     };
 
